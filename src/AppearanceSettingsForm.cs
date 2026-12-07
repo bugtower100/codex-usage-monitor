@@ -449,6 +449,11 @@ namespace CodexRateMonitorNative
                 int height = Math.Max(footer.MinimumSize.Height,
                     rowTop + rowHeight + buttons.Padding.Bottom + footer.Padding.Vertical);
                 if (footer.Height != height) footer.Height = height;
+                // This can run inside a dock-layout callback. In that case
+                // WinForms defers the child's resize after the footer grows,
+                // so synchronize the inner panel with its new client area.
+                buttons.Bounds = new Rectangle(footer.Padding.Left, footer.Padding.Top,
+                    width, Math.Max(1, footer.ClientSize.Height - footer.Padding.Vertical));
             }
             finally { arrangingFooter = false; }
         }
@@ -506,7 +511,8 @@ namespace CodexRateMonitorNative
             var root = (TableLayoutPanel)content.Controls[0];
             MaximumSize = Size.Empty;
             int preferredWidth = (int)Math.Round(820d * LayoutDpi / 96d);
-            Width = Math.Min(preferredWidth + Width - ClientSize.Width, available.Width);
+            int targetWidth = Math.Min(preferredWidth + Width - ClientSize.Width, available.Width);
+            Width = targetWidth;
             // Width changes can precede the dock pass. Reflow the action row
             // before using its height to fit the whole dialog.
             PerformLayout();
@@ -514,7 +520,9 @@ namespace CodexRateMonitorNative
             LayoutContent(content, root);
             int preferredHeight = root.Height + footer.Height + Height - ClientSize.Height;
             MaximumSize = available.Size;
-            Size = new Size(Width, Math.Min(preferredHeight, available.Height));
+            // Updating native size constraints can change the current bounds.
+            // Keep the requested width instead of reading that intermediate size.
+            Size = new Size(targetWidth, Math.Min(preferredHeight, available.Height));
             PerformLayout();
             LayoutFooter(footer, (Panel)footer.Controls[0]);
             Location = new Point(
