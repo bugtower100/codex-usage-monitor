@@ -18,6 +18,7 @@ $testSource = Join-Path $testDirectory 'CustomizationRegression.cs'
 $testExe = Join-Path $testDirectory 'CustomizationRegression.exe'
 @'
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.Globalization;
@@ -49,6 +50,55 @@ internal static class CustomizationRegression
     private static string Export(object settings) { return (string)Static(cssType, "Export", settings); }
     private static object Import(string css, object basis) { return Static(cssType, "Import", css, basis); }
 
+    private static string FirstDifference(object before, object after, string path)
+    {
+        if (before == null || after == null)
+            return Object.Equals(before, after) ? null : path + ": " + Json.Serialize(before) + " -> " + Json.Serialize(after);
+        if (before.GetType() != after.GetType())
+            return path + " type: " + before.GetType().Name + " -> " + after.GetType().Name;
+        var left = before as IDictionary<string, object>;
+        if (left != null)
+        {
+            var right = (IDictionary<string, object>)after;
+            var keys = new SortedSet<string>(left.Keys, StringComparer.Ordinal);
+            keys.UnionWith(right.Keys);
+            foreach (string key in keys)
+            {
+                string child = path + "." + key;
+                if (!left.ContainsKey(key)) return child + ": unexpected field";
+                if (!right.ContainsKey(key)) return child + ": missing field";
+                string difference = FirstDifference(left[key], right[key], child);
+                if (difference != null) return difference;
+            }
+            return null;
+        }
+        var leftArray = before as object[];
+        if (leftArray != null)
+        {
+            var rightArray = (object[])after;
+            if (leftArray.Length != rightArray.Length) return path + ": array length changed";
+            for (int index = 0; index < leftArray.Length; index++)
+            {
+                string difference = FirstDifference(leftArray[index], rightArray[index], path + "[" + index + "]");
+                if (difference != null) return difference;
+            }
+            return null;
+        }
+        return Object.Equals(before, after) ? null : path + ": " + Json.Serialize(before) + " -> " + Json.Serialize(after);
+    }
+
+    private static void Unchanged(string before, object settings, string message)
+    {
+        string after = Json.Serialize(settings);
+        string difference = FirstDifference(Json.DeserializeObject(before), Json.DeserializeObject(after), "settings");
+        Check(difference == null, message + (difference == null ? "" : ": " + difference));
+        // Framework reflection may enumerate JSON object properties in a
+        // different order after new getters have been accessed. Field names,
+        // scalar types/values and array order must still match exactly.
+        if (before != after)
+            Console.WriteLine("ORDER-ONLY: serialized property order/text differs; every field, type and value is unchanged. " + message);
+    }
+
     private static void InvalidCss(string css, object basis)
     {
         string before = Json.Serialize(basis);
@@ -56,7 +106,7 @@ internal static class CustomizationRegression
         try { Import(css, basis); }
         catch (TargetInvocationException error) { failed = error.InnerException is FormatException; }
         Check(failed, "Invalid CSS was accepted: " + css.Substring(0, Math.Min(css.Length, 90)));
-        Check(Json.Serialize(basis) == before, "Invalid CSS partially changed the current settings");
+        Unchanged(before, basis, "Invalid CSS partially changed the current settings");
     }
 
     private static void SettingsAndCss()
@@ -77,10 +127,13 @@ internal static class CustomizationRegression
         try
         {
             CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("de-DE");
+            Unchanged(original, basis, "Changing the test culture changed serialized settings values");
+            string cultureBasis = Json.Serialize(basis);
             string css = Export(basis);
+            Unchanged(cultureBasis, basis, "CSS export modified its basis");
             object imported = Import(css, basis);
+            Unchanged(cultureBasis, basis, "Successful CSS import modified its basis");
             Check(Export(imported) == css, "CSS export/import is not a round trip under a comma-decimal culture");
-            Check(Json.Serialize(basis) == original, "Successful CSS import modified its basis");
             Check(!Object.ReferenceEquals(imported, basis) &&
                 !Object.ReferenceEquals(Get(imported, "Layout"), layout), "CSS import must return an independent settings object");
             Check((string)Get(imported, "Language") == "zh-CN" && (int)Get(imported, "DesktopX") == 173 &&
@@ -126,7 +179,7 @@ internal static class CustomizationRegression
         Set(Get(clone, "Layout"), "CreditsRowHeight", 36d);
         Set(Get(clone, "Countdown"), "WeeklyWarningHours", 2d);
         Set(Get(clone, "Mascot"), "ImagePath", "another.png");
-        Check(Json.Serialize(basis) == original, "Cloning shares mutable customization settings");
+        Unchanged(original, basis, "Cloning shares mutable customization settings");
 
         Set(layout, "StackedCardWidth", Double.NaN); Set(layout, "UsageRowHeight", Double.PositiveInfinity);
         Set(layout, "CreditsRowHeight", -10d); Set(layout, "RowGap", 1000d); Call(layout, "Normalize");
