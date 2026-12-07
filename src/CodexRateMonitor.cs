@@ -195,7 +195,7 @@ namespace CodexRateMonitorNative
             menu.Items.Add(I18n.T("AppearanceMenu"), null, delegate { ShowAppearanceSettings(); });
             menu.Items.Add(I18n.T("TasksMenu"), null, delegate { ShowTaskPanel(false); });
             var liveStatusItem = new ToolStripMenuItem();
-            liveStatusItem.Click += delegate { OpenLiveStatusGuide(); };
+            liveStatusItem.Click += delegate { OpenLiveStatusSetup(); };
             menu.Items.Add(liveStatusItem);
             var visibilityItem = new ToolStripMenuItem(I18n.T("OverlayHide"));
             visibilityItem.Click += delegate
@@ -206,9 +206,9 @@ namespace CodexRateMonitorNative
             menu.Opening += delegate
             {
                 visibilityItem.Text = I18n.T(overlay.UserHidden ? "OverlayShow" : "OverlayHide");
-                liveStatusItem.Text = I18n.T(taskSnapshot != null && taskSnapshot.LiveStatusConnected
-                    ? taskSnapshot.LiveStatusIncomplete ? "TaskLiveStatusPartial" : "TaskLiveStatusConnected"
-                    : "TaskLiveStatusDisconnected");
+                liveStatusItem.Text = I18n.T(taskSnapshot != null && taskSnapshot.LiveStatusIncomplete
+                    ? "TaskLiveStatusPartial" : taskSnapshot != null && taskSnapshot.LiveStatusConnected
+                    ? "TaskLiveStatusConnected" : "TaskLiveStatusDisconnected");
             };
             menu.Items.Add(visibilityItem);
             menu.Items.Add(I18n.T("RefreshNow"), null, delegate { RefreshNow(); });
@@ -233,6 +233,25 @@ namespace CodexRateMonitorNative
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(I18n.T("Exit"), null, delegate { ExitMonitor(); });
             return menu;
+        }
+
+        private void OpenLiveStatusSetup()
+        {
+            string directory = AppDomain.CurrentDomain.BaseDirectory;
+            string launcher = Path.Combine(directory, "connect-vscode.cmd");
+            if (!File.Exists(launcher)) { OpenLiveStatusGuide(); return; }
+            try
+            {
+                Process.Start(new ProcessStartInfo(launcher) {
+                    UseShellExecute = true, WorkingDirectory = directory });
+            }
+            catch (Exception error)
+            {
+                if (!(error is IOException) && !(error is System.ComponentModel.Win32Exception) &&
+                    !(error is UnauthorizedAccessException) && !(error is InvalidOperationException)) throw;
+                MessageBox.Show(I18n.T("TaskLiveStatusSetupFailed"), I18n.T("AppTitle"),
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
         }
 
         private void OpenLiveStatusGuide()

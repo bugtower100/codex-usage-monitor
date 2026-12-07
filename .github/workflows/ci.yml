@@ -85,6 +85,11 @@ jobs:
         shell: pwsh
         run: ./scripts/test-status-bridge.ps1
 
+      - name: Verify VS Code connection setup and rollback
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: powershell
+        run: ./scripts/test-vscode-connection-setup.ps1
+
       - name: Verify native glass, alpha backgrounds and fallback
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: pwsh

@@ -213,7 +213,7 @@ namespace CodexRateMonitorNative
                 if (current != null)
                 {
                     view.CurrentTitle = Title(current, language);
-                    view.CurrentProject = SingleLine(current.ProjectName, 100);
+                    view.CurrentProject = ProjectTitle(current, language);
                     view.CurrentStatus = I18n.Translate(current.State == TaskActivityState.Running
                         ? "TaskStateRunning" : "TaskStateWaitingForInput", language);
                     view.CurrentTokens = Tokens(current.TurnTokens == null ? null : current.TurnTokens.TotalTokens);
@@ -255,7 +255,7 @@ namespace CodexRateMonitorNative
                         if (key.Length > 0 && !keys.Add(key)) continue;
                         recent.Add(task);
                         view.Recent.Add(new TaskDrawerRow {
-                            Project = SingleLine(task.ProjectName, 100), ProjectKey = ProjectIdentity(task),
+                            Project = ProjectTitle(task, language), ProjectKey = ProjectIdentity(task),
                             Title = Title(task, language),
                             Tokens = Tokens(task.TurnTokens == null ? null : task.TurnTokens.TotalTokens) });
                         if (recent.Count == 5) break;
@@ -290,42 +290,23 @@ namespace CodexRateMonitorNative
             return "TaskNoticeAttentionFallback";
         }
 
-        // Normalize only the recorded directory, without resolving paths on this
-        // machine or displaying them. Identical basenames in different folders
-        // must not merge; Windows separators/case and harmless dot segments do.
+        // History can omit the raw directory while preserving the same
+        // canonical project identity used by live tasks.
         internal static string ProjectIdentity(TaskActivity task)
         {
-            if (task == null || String.IsNullOrWhiteSpace(task.WorkingDirectory)) return "";
-            string directory = task.WorkingDirectory.Trim().Replace('\\', '/');
-            if (directory.StartsWith("//?/UNC/", StringComparison.OrdinalIgnoreCase))
-                directory = "//" + directory.Substring(8);
-            else if (directory.StartsWith("//?/", StringComparison.Ordinal) && directory.Length > 5 && directory[5] == ':')
-                directory = directory.Substring(4);
-            bool drive = directory.Length >= 2 && Char.IsLetter(directory[0]) && directory[1] == ':';
-            bool unc = directory.StartsWith("//", StringComparison.Ordinal);
-            bool rooted = unc || directory.StartsWith("/", StringComparison.Ordinal) ||
-                (drive && directory.Length > 2 && directory[2] == '/');
-            int offset = drive ? 2 : unc ? 2 : rooted ? 1 : 0;
-            string prefix = drive ? directory.Substring(0, 2) + (rooted ? "/" : "") : unc ? "//" : rooted ? "/" : "";
-            var segments = new List<string>();
-            int protectedSegments = unc ? 2 : 0;
-            foreach (string segment in directory.Substring(offset).Split(new[] { '/' }, StringSplitOptions.RemoveEmptyEntries))
-            {
-                if (segment == ".") continue;
-                if (segment == "..")
-                {
-                    if (segments.Count > protectedSegments && segments[segments.Count - 1] != "..")
-                        segments.RemoveAt(segments.Count - 1);
-                    else if (!rooted) segments.Add(segment);
-                }
-                else segments.Add(segment);
-            }
-            string normalized = prefix + String.Join("/", segments.ToArray());
-            return drive || unc ? "windows:" + normalized.ToUpperInvariant() : "directory:" + normalized;
+            if (task == null) return "";
+            return !String.IsNullOrWhiteSpace(task.ProjectKey) ? task.ProjectKey :
+                TaskProjectIdentity.FromDirectory(task.WorkingDirectory);
         }
 
         internal static string Tokens(long? value)
         { return value.HasValue && value.Value >= 0 ? value.Value.ToString("N0", CultureInfo.InvariantCulture) : "—"; }
+
+        internal static string ProjectTitle(TaskActivity task, string language)
+        {
+            string project = task == null ? "" : SingleLine(task.ProjectName, 100);
+            return project.Length > 0 ? project : I18n.Translate("TaskProjectUnknown", language);
+        }
 
         internal static string Title(TaskActivity task, string language)
         {
