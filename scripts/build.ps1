@@ -164,6 +164,13 @@ Copy-Item -LiteralPath (Join-Path $repoRoot 'src\app.config') -Destination ($exe
 Copy-Item -LiteralPath (Join-Path $repoRoot 'src\app.config') -Destination ($bridgeExe + '.config')
 Copy-Item -LiteralPath (Join-Path $repoRoot 'config\settings.default.json') -Destination (Join-Path $outputPath 'settings.json')
 Copy-Item -LiteralPath (Join-Path $repoRoot 'config\bridge.settings.example.json') -Destination (Join-Path $outputPath 'bridge.settings.example.json')
+$setupOutput = Join-Path $outputPath 'connect-vscode.ps1'
+# Windows PowerShell 5.1 needs a BOM to read localized script text reliably.
+# Repository sources stay UTF-8 without BOM; only the packaged script gets one.
+[IO.File]::WriteAllText($setupOutput,
+    [IO.File]::ReadAllText((Join-Path $repoRoot 'scripts\connect-vscode.ps1'), [Text.Encoding]::UTF8),
+    [Text.UTF8Encoding]::new($true))
+Copy-Item -LiteralPath (Join-Path $repoRoot 'scripts\connect-vscode.cmd') -Destination (Join-Path $outputPath 'connect-vscode.cmd')
 Copy-Item -LiteralPath (Join-Path $repoRoot 'style-examples') -Destination (Join-Path $outputPath 'style-examples') -Recurse
 New-Item -ItemType Directory -Path (Join-Path $outputPath 'assets') -Force | Out-Null
 Copy-Item -LiteralPath (Join-Path $repoRoot 'assets\logo.png') -Destination (Join-Path $outputPath 'assets\logo.png')
@@ -190,10 +197,14 @@ foreach ($screenshot in @(
 
 $hash = Get-FileHash -LiteralPath $exe -Algorithm SHA256
 $bridgeHash = Get-FileHash -LiteralPath $bridgeExe -Algorithm SHA256
+$setupHash = Get-FileHash -LiteralPath $setupOutput -Algorithm SHA256
+$setupLauncherHash = Get-FileHash -LiteralPath (Join-Path $outputPath 'connect-vscode.cmd') -Algorithm SHA256
 @("$($hash.Hash.ToLowerInvariant())  CodexRateMonitor.exe",
   "$($bridgeHash.Hash.ToLowerInvariant())  CodexMonitorBridge.exe",
   "$($fontManifest.sha256)  resources/fonts/$($fontManifest.file)",
-  "$($fontManifest.licenseSha256)  resources/fonts/$($fontManifest.license)") |
+  "$($fontManifest.licenseSha256)  resources/fonts/$($fontManifest.license)",
+  "$($setupHash.Hash.ToLowerInvariant())  connect-vscode.ps1",
+  "$($setupLauncherHash.Hash.ToLowerInvariant())  connect-vscode.cmd") |
     Set-Content -LiteralPath (Join-Path $outputPath 'SHA256SUMS.txt') -Encoding ASCII
 
 if ($Package) {

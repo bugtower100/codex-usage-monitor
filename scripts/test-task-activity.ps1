@@ -589,6 +589,267 @@ internal static class TaskActivityRegression
         finally { Directory.Delete(root, true); }
     }
 
+    private static string PaddedRecord(string kind, Dictionary<string, object> payload, string field, int bytes, int second)
+    {
+        string current = payload.ContainsKey(field) ? payload[field] as string ?? "" : "";
+        payload[field] = current;
+        string line = Record(kind, payload, second);
+        payload[field] = current + new String('x', bytes - Utf8.GetByteCount(line));
+        return Record(kind, payload, second);
+    }
+
+    private static void IdentityAndMetadataAcrossReaders()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "codex-monitor-identity-test-" + Guid.NewGuid().ToString("N"));
+        string sessions = Path.Combine(root, "sessions"); Directory.CreateDirectory(sessions);
+        string path = Path.Combine(sessions, "rollout-file-name-is-not-thread-id.jsonl");
+        string project = "C:\\work\\龙岗";
+        string body = PaddedRecord("session_meta", D("id", "real-session", "cwd", project), "base_instructions", 80000, -30) + "\n";
+        long[] totals = { 83969, 515839, 892082 };
+        for (int i = 0; i < 3; i++)
+        {
+            int start = -20 + i * 5;
+            string turn = "real-turn-" + i;
+            body += Event("task_started", start, "turn_id", turn) + "\n"
+                + Record("turn_context", D("cwd", project), start + 1) + "\n";
+            if (i == 2)
+                body += PaddedRecord("event_msg", D("type", "user_message", "message",
+                    "# Files mentioned by the user:\nC:\\example.txt\n\n# My request for Codex:\n检查当前任务标题。"), "message", 70000, start + 2) + "\n";
+            else body += Event("user_message", start + 2, "message", "Recorded task " + i) + "\n";
+            body += Tokens(start + 3, totals[i], totals[i], 0, 0, 0) + "\n"
+                + Event("task_complete", start + 4, "turn_id", turn) + "\n";
+        }
+        File.WriteAllText(path, body, Utf8);
+        try
+        {
+            using (var monitor = new TaskActivityMonitor(root, Now, TimeZoneInfo.Utc))
+            {
+                TaskActivitySnapshot result = monitor.ScanNow(Now);
+                Check(result.Current == null && result.Recent.Count == 3 && result.Recent.All(t => t.Id == "real-session"),
+                    "Large metadata must not give historical copies a filename-based second session identity");
+                Check(result.Recent.Select(t => t.Key).Distinct().Count() == 3
+                    && result.Recent[0].TurnTokens.TotalTokens == 376243 && result.Recent[1].TurnTokens.TotalTokens == 431870,
+                    "Real turns must remain distinct while live/history copies merge by session and turn identity");
+                Check(result.Recent[0].Title.StartsWith("检查当前任务标题。", StringComparison.Ordinal)
+                    && result.Recent[0].Title.Length <= 120,
+                    "A large VS Code user prompt must retain only its short actual request title");
+                Check(result.Recent.All(t => t.ProjectName == "龙岗" && t.ProjectKey == TaskProjectIdentity.FromDirectory(project))
+                    && result.Recent.All(t => t.WorkingDirectory == ""),
+                    "The compact historical index must keep stable project identity after discarding raw cwd");
+                Check(result.WeekTokens == 892082 && result.MonthTokens == 892082 && result.MaxTaskTokens == 431870
+                    && result.MaxTaskTitle == "Recorded task 1" && !result.StatisticsPartial,
+                    "Reading valid large metadata must not duplicate accounting or mark coverage incomplete");
+                File.WriteAllText(Path.Combine(sessions, "same-real-session-copy.jsonl"), body, Utf8);
+                result = monitor.ScanNow(Now.AddSeconds(31));
+                Check(result.Recent.Count == 3 && result.WeekTokens == 892082,
+                    "Two files containing the same real session/turn IDs must count each turn once");
+                WriteKnownTurn(Path.Combine(sessions, "different-session.jsonl"), "genuinely-different-session",
+                    "Recorded task 1", project, 1, 431870);
+                result = monitor.ScanNow(Now.AddSeconds(62));
+                Check(result.Recent.Count == 4 && result.Recent.Count(t => t.Title == "Recorded task 1") == 2
+                    && result.WeekTokens == 1323952,
+                    "Equal project, title and token totals must never merge genuinely different sessions");
+            }
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    private static void LateIdentityPromotion()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "codex-monitor-late-id-test-" + Guid.NewGuid().ToString("N"));
+        string sessions = Path.Combine(root, "sessions"); Directory.CreateDirectory(sessions);
+        string path = Path.Combine(sessions, "late.jsonl");
+        File.WriteAllText(path, Record("session_meta", D("id", "late-session"), -10) + "\n"
+            + Event("task_started", 0) + "\n" + Event("user_message", 1, "message", "Same prompt") + "\n"
+            + Tokens(2, 431870, 431870, 0, 0, 0) + "\n", Utf8);
+        try
+        {
+            using (var monitor = new TaskActivityMonitor(root, Now, TimeZoneInfo.Utc))
+            {
+                TaskActivitySnapshot before = monitor.ScanNow(Now.AddSeconds(3));
+                Check(before.Current != null && before.Current.TurnId == "" && before.WeekTokens == 431870,
+                    "The provisional timestamp identity should represent one running turn");
+                Append(path, Event("task_complete", 4, "turn_id", "late-turn") + "\n");
+                TaskActivitySnapshot result = monitor.ScanNow(Now.AddSeconds(5));
+                Check(result.Current == null && result.Recent.Count == 1 && result.Recent[0].TurnId == "late-turn"
+                    && result.WeekTokens == 431870 && result.MonthTokens == 431870,
+                    "A late completion ID must replace its provisional alias without counting daily tokens twice");
+                Append(path, Event("task_started", 6, "turn_id", "next-turn") + "\n"
+                    + Event("user_message", 7, "message", "Same prompt") + "\n" + Tokens(8, 863740, 863740, 0, 0, 0) + "\n"
+                    + Event("task_complete", 9, "turn_id", "next-turn") + "\n");
+                result = monitor.ScanNow(Now.AddSeconds(10));
+                Check(result.Recent.Count == 2 && result.Recent.All(t => t.TurnTokens.TotalTokens == 431870)
+                    && result.WeekTokens == 863740,
+                    "A normal next turn with equal prompt/tokens must not be treated as identity promotion");
+                Append(path, Event("task_started", 11) + "\n" + Tokens(12, 863840, 863840, 0, 0, 0) + "\n");
+                monitor.ScanNow(Now.AddSeconds(13));
+                Append(path, Event("task_started", 11, "turn_id", "same-start-new-id") + "\n"
+                    + Event("task_complete", 14, "turn_id", "same-start-new-id") + "\n");
+                result = monitor.ScanNow(Now.AddSeconds(15));
+                Check(result.Recent.Count == 3 && result.Recent[0].TurnTokens.TotalTokens == 100
+                    && result.WeekTokens == 863840 && result.Recent.All(t => t.TurnId.Length > 0),
+                    "An exact replayed start may supply its ID without resetting accounting or keeping the old alias");
+            }
+            string lateSession = Path.Combine(sessions, "late-session-metadata.jsonl");
+            File.Delete(path);
+            File.WriteAllText(lateSession, Event("task_started", 0, "turn_id", "late-metadata-turn") + "\n"
+                + Tokens(1, 37, 37, 0, 0, 0) + "\n", Utf8);
+            using (var monitor = new TaskActivityMonitor(root, Now, TimeZoneInfo.Utc))
+            {
+                monitor.ScanNow(Now.AddSeconds(2));
+                Append(lateSession, Record("session_meta", D("id", "actual-session", "cwd", "C:\\work\\late"), -1) + "\n"
+                    + Event("task_complete", 3, "turn_id", "late-metadata-turn") + "\n");
+                TaskActivitySnapshot result = monitor.ScanNow(Now.AddSeconds(4));
+                Check(result.Recent.Count == 1 && result.Recent[0].Id == "actual-session" && result.WeekTokens == 37
+                    && result.Recent[0].ProjectKey == TaskProjectIdentity.FromDirectory("C:\\work\\late"),
+                    "Late session metadata within the same turn must also migrate the provisional index key");
+            }
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    private static void WrappedUserTitles()
+    {
+        string[] prompts = {
+            "# Files mentioned by the user:\nC:\\example.txt\n\n# My request for Codex:\nFix the current task",
+            "# Context from my IDE setup:\n## Active file: example.cs\n## My request for Codex:\nFix the current task",
+            "## My request for Codex:\nFix the current task",
+            "<environment_context>secret folder context</environment_context>\n<user_request>Fix the current task</user_request>",
+            "<environment_context>secret folder context</environment_context>\n<user_query>Fix the current task</user_query>",
+            "<user_instructions>Not a task</user_instructions>\nFix the current task"
+        };
+        foreach (string prompt in prompts)
+        {
+            var parser = new TaskLogParser("wrapper", true);
+            Feed(parser, Event("task_started", 0, "turn_id", "wrapped"));
+            Feed(parser, Event("user_message", 1, "message", prompt));
+            Check(parser.Activity.Title == "Fix the current task", "Known context wrappers must expose only the actual request title");
+        }
+        string[] contextOnly = { "# Files mentioned by the user:\nC:\\private.txt",
+            "# Context from my IDE setup:\n## Active file: secret.cs", "<environment_context>context only</environment_context>",
+            "# AGENTS.md instructions\nPrivate instructions", "<user_query>unfinished user block" };
+        foreach (string prompt in contextOnly)
+        {
+            var parser = new TaskLogParser("context-only", true);
+            Feed(parser, Event("task_started", 0, "turn_id", "context-only"));
+            Feed(parser, Event("user_message", 1, "message", prompt));
+            Check(parser.Activity.Title == "", "Context-only or unfinished wrapper content must not become a task title");
+        }
+        var parts = new TaskLogParser("parts", true);
+        Feed(parts, Event("task_started", 0, "turn_id", "parts"));
+        Feed(parts, Record("response_item", D("type", "message", "role", "user", "content", new[] {
+            D("type", "input_text", "text", "<environment_context>context only</environment_context>"),
+            D("type", "input_text", "text", "Explain <user_query> as a literal example") }), 1));
+        Check(parts.Activity.Title == "Explain <user_query> as a literal example",
+            "Separate user content parts and literal inline tag names must not be mistaken for wrapper context");
+        var submitted = new TaskLogParser("submitted", true);
+        Feed(submitted, Event("user_message", -1, "message", "Original submitted task"));
+        Feed(submitted, Event("task_started", 0, "turn_id", "submitted"));
+        Feed(submitted, Event("user_message", 1, "message", "yes proceed"));
+        Check(submitted.Activity.Title == "Original submitted task",
+            "A prompt submitted before its start record must not be renamed by an approval answer");
+    }
+
+    private static void CheckHistoryBufferBound(TaskActivityMonitor monitor)
+    {
+        const System.Reflection.BindingFlags hidden = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        var cursors = (System.Collections.IDictionary)typeof(TaskActivityMonitor).GetField("historyFiles", hidden).GetValue(monitor);
+        foreach (object cursor in cursors.Values)
+        {
+            var buffer = (MemoryStream)cursor.GetType().GetField("partialLine", hidden).GetValue(cursor);
+            Check(buffer.Capacity <= 16384, "Historical cursors must not retain one 512 KiB prompt buffer per discovered file");
+        }
+    }
+
+    private static void LargeRecordBoundaries()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "codex-monitor-line-bounds-test-" + Guid.NewGuid().ToString("N"));
+        string sessions = Path.Combine(root, "sessions"); Directory.CreateDirectory(sessions);
+        string path = Path.Combine(sessions, "bounded.jsonl");
+        string metadata = PaddedRecord("session_meta", D("id", "bounded-session", "cwd", "C:\\work\\bounded"),
+            "base_instructions", TaskLogParser.MaximumLineBytes, -10);
+        File.WriteAllText(path, metadata + "\n" + new String('x', 1100000) + "\n"
+            + Event("task_started", 0, "turn_id", "bounded-turn") + "\n" + Tokens(1, 123, 123, 0, 0, 0) + "\n"
+            + Event("task_complete", 2, "turn_id", "bounded-turn") + "\n", Utf8);
+        try
+        {
+            using (var monitor = new TaskActivityMonitor(root, Now, TimeZoneInfo.Utc))
+            {
+                TaskActivitySnapshot result = monitor.ScanNow(Now.AddSeconds(3));
+                Check(result.Recent.Count == 1 && result.Recent[0].Id == "bounded-session"
+                    && result.Recent[0].TurnTokens.TotalTokens == 123 && result.WeekTokens == 123,
+                    "A maximum-sized first metadata line must use the same identity in tail and historical readers");
+                Check(result.StatisticsPartial && !result.StatisticsLoading,
+                    "Oversized invalid records must be skipped within budgets and keep coverage explicitly partial");
+                CheckHistoryBufferBound(monitor);
+            }
+            // Normal metadata must retain the existing broad live tail. Reading
+            // a full 512 KiB head unnecessarily would lose this recent start.
+            string output = PaddedRecord("response_item", D("type", "function_call_output", "call_id", "large-output"),
+                "output", 350000, 2);
+            File.WriteAllText(path, Record("session_meta", D("id", "normal-head-session"), -10) + "\n"
+                + new String('x', 1100000) + "\n" + Event("task_started", 0, "turn_id", "normal-head-turn") + "\n"
+                + Event("user_message", 1, "message", "Keep the broad live tail") + "\n"
+                + Tokens(1, 456, 456, 0, 0, 0) + "\n" + output + "\n" + output + "\n", Utf8);
+            using (var monitor = new TaskActivityMonitor(root, Now, TimeZoneInfo.Utc))
+            {
+                TaskActivitySnapshot result = monitor.ScanNow(Now.AddSeconds(3));
+                Check(result.Current != null && result.Current.Id == "normal-head-session"
+                    && result.Current.TurnTokens.TotalTokens == 456 && result.Current.Title == "Keep the broad live tail",
+                    "A normal-sized metadata record must not shrink the live tail and hide a recent running turn");
+            }
+            // The large user record crosses the total history scan budget. It
+            // must resume from a bounded checkpoint, not stall or apply twice.
+            var body = new StringBuilder(4500000);
+            body.Append(Record("session_meta", D("id", "chunk-session"), -20)).Append('\n');
+            string filler = PaddedRecord("response_item", D("type", "function_call_output", "call_id", "unused"), "output", 100000, -10);
+            for (int i = 0; i < 38; i++) body.Append(filler).Append('\n');
+            body.Append(PaddedRecord("event_msg", D("type", "user_message", "message", "Actual large task "),
+                "message", TaskLogParser.MaximumLineBytes, -2)).Append('\n');
+            body.Append(Event("task_started", 0, "turn_id", "chunk-turn")).Append('\n');
+            body.Append(Tokens(1, 321, 321, 0, 0, 0)).Append('\n');
+            body.Append(Event("task_complete", 2, "turn_id", "chunk-turn")).Append('\n');
+            File.WriteAllText(path, body.ToString(), Utf8);
+            using (var monitor = new TaskActivityMonitor(root, Now, TimeZoneInfo.Utc))
+            {
+                TaskActivitySnapshot first = monitor.ScanNow(Now.AddSeconds(3));
+                Check(first.StatisticsLoading && first.StatisticsPartial,
+                    "A history larger than the 4 MiB budget must be visibly incremental");
+                CheckHistoryBufferBound(monitor);
+                TaskActivitySnapshot result = monitor.ScanNow(Now.AddSeconds(6));
+                Check(!result.StatisticsLoading && !result.StatisticsPartial && result.Recent.Count == 1
+                    && result.WeekTokens == 321 && result.Recent[0].TurnTokens.TotalTokens == 321
+                    && result.Recent[0].Title.StartsWith("Actual large task ", StringComparison.Ordinal),
+                    "Re-reading the incomplete large record must finish without losing its title or double-counting tokens");
+                CheckHistoryBufferBound(monitor);
+            }
+            File.Delete(path);
+            string complete = PaddedRecord("event_msg", D("type", "user_message", "message", "Completed buffered prompt "),
+                "message", 200000, 1);
+            for (int i = 0; i < 8; i++)
+                File.WriteAllText(Path.Combine(sessions, "pending-" + i + ".jsonl"),
+                    Record("session_meta", D("id", "pending-" + i), -1) + "\n"
+                    + Event("task_started", 0, "turn_id", "pending-turn") + "\n" + complete.Substring(0, 100000), Utf8);
+            using (var monitor = new TaskActivityMonitor(root, Now, TimeZoneInfo.Utc))
+            {
+                TaskActivitySnapshot first = monitor.ScanNow(Now.AddSeconds(2));
+                Check(!first.StatisticsLoading && first.StatisticsPartial && first.WeekTokens == null,
+                    "An unfinished EOF record must wait for append rather than repeatedly consume the scan queue");
+                CheckHistoryBufferBound(monitor);
+                string pending = Path.Combine(sessions, "pending-0.jsonl");
+                Append(pending, complete.Substring(100000) + "\n" + Tokens(3, 77, 77, 0, 0, 0) + "\n"
+                    + Event("task_complete", 4, "turn_id", "pending-turn") + "\n");
+                TaskActivitySnapshot result = monitor.ScanNow(Now.AddSeconds(5));
+                TaskActivity completed = result.Recent.Single(t => t.Id == "pending-0");
+                Check(completed.Title.StartsWith("Completed buffered prompt ", StringComparison.Ordinal)
+                    && completed.TurnTokens.TotalTokens == 77 && result.WeekTokens == 77,
+                    "Appending a released large partial line must recover exactly one complete task and token delta");
+                CheckHistoryBufferBound(monitor);
+            }
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
     public static int Main()
     {
         try
@@ -596,6 +857,7 @@ internal static class TaskActivityRegression
             ParserAndAccounting(); WaitingAndPlans(); FileTailingAndNotifications();
             TurnsAndCompletedAliases(); DrawerAndLiveCompletionBatch(); HistoricalCoverageAndCalendar();
             MaximumConversationMetadata(); BoundedHistoryAndUnknowns(); PendingAttentionLifecycle(); AttentionSelectionAndAging();
+            IdentityAndMetadataAcrossReaders(); LateIdentityPromotion(); WrappedUserTitles(); LargeRecordBoundaries();
             Console.WriteLine("PASS: " + checks.ToString(CultureInfo.InvariantCulture) + " task activity checks.");
             return 0;
         }

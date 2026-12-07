@@ -103,7 +103,7 @@ internal static class TaskNotificationRegression
         IList recent = (IList)Get(view, "Recent");
         Check(recent.Count == 5 && (string)Get(recent[0], "Title") == "Recent task 0", "recent rows duplicated the current turn or exceeded five");
         Check((string)Get(recent[0], "Tokens") == "—", "session total was substituted for an unknown recent turn");
-        Check((string)Get(recent[0], "Project") == "Recent project" && (string)Get(recent[1], "Project") == "",
+        Check((string)Get(recent[0], "Project") == "Recent project" && (string)Get(recent[1], "Project") == "无项目",
             "recent project metadata was lost or inferred from a title");
         Set(snapshot, "ScannedAtUtc", At.AddSeconds(3));
         Set(current, "LastActivityUtc", At.AddSeconds(3)); Set(current, "TokenUpdatedAtUtc", (DateTimeOffset?)At.AddSeconds(3));
@@ -195,6 +195,55 @@ internal static class TaskNotificationRegression
         Console.WriteLine("PASS compact drawer mapping: separate project/conversation titles, five recent turns, exact totals, maximum conversation, unknown values and stable display fingerprints.");
     }
 
+    private static void MissingProjectLabels()
+    {
+        string[] languages = { "zh-CN", "zh-TW", "en" };
+        string[] projects = { "无项目", "無專案", "No project" };
+        string[] untitled = { "未命名任务", "未命名工作", "Untitled task" };
+        for (int index = 0; index < languages.Length; index++)
+        {
+            object snapshot = Snapshot();
+            object current = Task("no-project-current", "Running", "", "vscode");
+            Set(current, "ProjectName", "  "); Set(snapshot, "Current", current);
+            object named = Task("no-project-named", "Completed", "A real conversation", "cli");
+            Set(named, "ProjectName", null); Set(named, "TurnTokens", Usage(376243));
+            object unnamed = Task("no-project-unnamed", "Completed", "", "cli");
+            Set(unnamed, "TurnTokens", Usage(431870));
+            Add(snapshot, "Recent", named); Add(snapshot, "Recent", unnamed);
+            string fingerprint;
+            object view = View(snapshot, true, languages[index], out fingerprint);
+            IList rows = (IList)Get(view, "Recent");
+            Check((string)Get(view, "CurrentProject") == projects[index] &&
+                (string)Get(view, "CurrentTitle") == untitled[index],
+                "a missing current project was blank or replaced the unnamed conversation title");
+            Check(rows.Count == 2 && (string)Get(rows[0], "Project") == projects[index] &&
+                (string)Get(rows[1], "Project") == projects[index] &&
+                (string)Get(rows[0], "Title") == "A real conversation" && (string)Get(rows[1], "Title") == untitled[index] &&
+                (string)Get(rows[0], "Tokens") == "376,243" && (string)Get(rows[1], "Tokens") == "431,870",
+                "missing recent projects changed conversation titles or individual token values");
+            IList groups = (IList)TypeOf("TaskDrawerRenderer").GetMethod("GroupRecent", Static)
+                .Invoke(null, new object[] { view });
+            Check(groups.Count == 1 && (string)Get(groups[0], "Project") == projects[index] &&
+                ((IList)Get(groups[0], "Rows")).Count == 2,
+                "unassigned conversations did not share the localized no-project heading");
+            object realProject = Task("real-project", "Completed", "A real conversation", "cli");
+            Set(realProject, "ProjectName", projects[index]); Set(realProject, "WorkingDirectory", "C:/Work/" + projects[index]);
+            Add(snapshot, "Recent", realProject);
+            view = View(snapshot, true, languages[index], out fingerprint);
+            groups = (IList)TypeOf("TaskDrawerRenderer").GetMethod("GroupRecent", Static)
+                .Invoke(null, new object[] { view });
+            Check(groups.Count == 2, "a real directory sharing the no-project label merged with unknown metadata");
+            Set(snapshot, "Current", null);
+            view = View(snapshot, true, languages[index], out fingerprint);
+            Check((string)Get(view, "CurrentProject") == "", "an idle drawer fabricated a no-project current task");
+            Set(snapshot, "Current", current);
+            view = View(snapshot, false, languages[index], out fingerprint);
+            Check((string)Get(view, "CurrentProject") == "" && ((IList)Get(view, "Recent")).Count == 0,
+                "disabled monitoring fabricated project headings");
+        }
+        Console.WriteLine("PASS missing-project labels: three languages, independent conversation titles, exact per-turn tokens and distinct real directories.");
+    }
+
     private static string ProjectKey(string directory)
     {
         object task = Task("identity", "Completed", "Same title", "vscode");
@@ -235,7 +284,21 @@ internal static class TaskNotificationRegression
         rows = (IList)Get(view, "Recent");
         Check(before != after && (string)Get(rows[0], "ProjectKey") != (string)Get(rows[1], "ProjectKey"),
             "a path-only project grouping change did not update the display fingerprint");
-        Console.WriteLine("PASS project grouping identity: canonical recorded paths, separate same-name folders, exact per-task tokens and data fingerprints.");
+        Set(second, "ProjectKey", ProjectKey(@"C:\Work\OC")); Set(second, "WorkingDirectory", "");
+        string indexed; view = View(snapshot, true, "zh-CN", out indexed);
+        rows = (IList)Get(view, "Recent");
+        IList groups = (IList)TypeOf("TaskDrawerRenderer").GetMethod("GroupRecent", Static)
+            .Invoke(null, new object[] { view });
+        Check(indexed == before && groups.Count == 1 && ((IList)Get(groups[0], "Rows")).Count == 2 &&
+            (string)Get(rows[0], "Tokens") == "12" && (string)Get(rows[1], "Tokens") == "34",
+            "a history row with only a stored project identity split its live group or changed its tokens/fingerprint");
+        Set(second, "ProjectKey", ProjectKey(@"D:\Other\OC"));
+        string separate; view = View(snapshot, true, "zh-CN", out separate);
+        groups = (IList)TypeOf("TaskDrawerRenderer").GetMethod("GroupRecent", Static)
+            .Invoke(null, new object[] { view });
+        Check(separate == after && groups.Count == 2,
+            "stored identities merged different real directories or stopped updating the display fingerprint");
+        Console.WriteLine("PASS project grouping identity: canonical recorded paths, live/history parity, separate same-name folders, exact per-task tokens and stable fingerprints.");
     }
 
     // Loading the WinForms subclass requires the Windows net48 runtime. Keep
@@ -411,7 +474,7 @@ internal static class TaskNotificationRegression
         try
         {
             assembly = Assembly.LoadFrom(args[0]);
-            DrawerContent(); ProjectGroupingIdentity(); ProjectGroupingOverlayGate(); CompletionEvents(); BoundedCompletionHistory(); InlineNotices(); HiddenOverlayNotifications();
+            DrawerContent(); MissingProjectLabels(); ProjectGroupingIdentity(); ProjectGroupingOverlayGate(); CompletionEvents(); BoundedCompletionHistory(); InlineNotices(); HiddenOverlayNotifications();
         }
         catch (Exception error) { Console.Error.WriteLine("FAIL " + error); Environment.ExitCode = 1; }
     }

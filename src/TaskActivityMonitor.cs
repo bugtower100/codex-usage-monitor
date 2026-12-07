@@ -61,6 +61,7 @@ namespace CodexRateMonitorNative
         public string TurnId { get; set; }
         public string Title { get; set; }
         public string ProjectName { get; set; }
+        public string ProjectKey { get; set; }
         public string WorkingDirectory { get; set; }
         public string Model { get; set; }
         public string Source { get; set; }
@@ -92,7 +93,7 @@ namespace CodexRateMonitorNative
 
         public TaskActivity()
         {
-            Id = TurnId = Title = ProjectName = WorkingDirectory = Model = Source = AgentRole = ParentThreadId = "";
+            Id = TurnId = Title = ProjectName = ProjectKey = WorkingDirectory = Model = Source = AgentRole = ParentThreadId = "";
             AttentionKind = AttentionDetail = "";
             Plan = new List<TaskPlanStep>();
             DailyTokens = new Dictionary<DateTime, long>();
@@ -107,6 +108,41 @@ namespace CodexRateMonitorNative
             copy.Plan = Plan.Select(p => p.Clone()).ToList();
             copy.DailyTokens = new Dictionary<DateTime, long>(DailyTokens);
             return copy;
+        }
+    }
+
+    internal static class TaskProjectIdentity
+    {
+        // Normalize recorded paths without resolving them or merging equal basenames.
+        internal static string FromDirectory(string value)
+        {
+            if (String.IsNullOrWhiteSpace(value)) return "";
+            string directory = value.Trim().Replace('\\', '/');
+            if (directory.StartsWith("//?/UNC/", StringComparison.OrdinalIgnoreCase))
+                directory = "//" + directory.Substring(8);
+            else if (directory.StartsWith("//?/", StringComparison.Ordinal) && directory.Length > 5 && directory[5] == ':')
+                directory = directory.Substring(4);
+            bool drive = directory.Length >= 2 && Char.IsLetter(directory[0]) && directory[1] == ':';
+            bool unc = directory.StartsWith("//", StringComparison.Ordinal);
+            bool rooted = unc || directory.StartsWith("/", StringComparison.Ordinal) ||
+                (drive && directory.Length > 2 && directory[2] == '/');
+            int offset = drive ? 2 : unc ? 2 : rooted ? 1 : 0;
+            string prefix = drive ? directory.Substring(0, 2) + (rooted ? "/" : "") : unc ? "//" : rooted ? "/" : "";
+            var segments = new List<string>();
+            int protectedSegments = unc ? 2 : 0;
+            foreach (string segment in directory.Substring(offset).Split(new[] { '/' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (segment == ".") continue;
+                if (segment == "..")
+                {
+                    if (segments.Count > protectedSegments && segments[segments.Count - 1] != "..")
+                        segments.RemoveAt(segments.Count - 1);
+                    else if (!rooted) segments.Add(segment);
+                }
+                else segments.Add(segment);
+            }
+            string normalized = prefix + String.Join("/", segments.ToArray());
+            return drive || unc ? "windows:" + normalized.ToUpperInvariant() : "directory:" + normalized;
         }
     }
 
@@ -189,10 +225,11 @@ namespace CodexRateMonitorNative
         }
         private string pendingTitle = "";
         private bool hasTurnTitle;
+        private string publishedTurnKey;
         private readonly TimeZoneInfo localZone;
         private readonly bool keepRecentTurns;
         private readonly List<TaskActivity> previousTurns = new List<TaskActivity>();
-        public event Action<TaskActivity> TurnUpdated;
+        public event Action<TaskActivity, string> TurnUpdated;
         public event Action<TaskActivity, TaskActivityState> Transition;
         public bool HasUnattributedUsage { get; private set; }
         public bool HasSessionIdentity { get; private set; }
@@ -221,7 +258,11 @@ namespace CodexRateMonitorNative
 
         private void PublishTurn()
         {
-            if (Activity.HasTurnRecord && TurnUpdated != null) TurnUpdated(Activity.Clone());
+            if (!Activity.HasTurnRecord) return;
+            string previousKey = publishedTurnKey;
+            publishedTurnKey = Activity.Key;
+            if (TurnUpdated != null)
+                TurnUpdated(Activity.Clone(), previousKey != publishedTurnKey ? previousKey : null);
         }
 
         private void BeginTurn(string turnId, DateTimeOffset at)
@@ -241,12 +282,13 @@ namespace CodexRateMonitorNative
             }
             turnBaseline = old.Tokens == null ? (completeHistory ? TaskTokenUsage.Zero() : null) : old.Tokens.Clone();
             Activity = new TaskActivity { Id = old.Id, TurnId = Clean(turnId, 160), Title = pendingTitle,
-                ProjectName = old.ProjectName, WorkingDirectory = old.WorkingDirectory, Model = old.Model,
+                ProjectName = old.ProjectName, ProjectKey = old.ProjectKey,
+                WorkingDirectory = old.WorkingDirectory, Model = old.Model,
                 Source = old.Source, AgentRole = old.AgentRole, ParentThreadId = old.ParentThreadId,
                 Tokens = old.Tokens == null ? null : old.Tokens.Clone(), HasTurnRecord = true,
                 HasLimitedHistory = old.HasLimitedHistory, TokenHistoryIncomplete = turnBaseline == null || !recordTimestampKnown,
                 StartedAtUtc = recordTimestampKnown ? (DateTimeOffset?)at : null };
-            pendingTitle = ""; hasTurnTitle = false;
+            pendingTitle = ""; hasTurnTitle = Activity.Title.Length > 0; publishedTurnKey = null;
         }
 
         public void MarkHistoryGap()
@@ -258,7 +300,7 @@ namespace CodexRateMonitorNative
             Activity.StateObservedAtUtc = default(DateTimeOffset);
             Activity.TurnId = ""; Activity.Tokens = Activity.LastTokens = null;
             Activity.Plan.Clear(); Activity.DailyTokens.Clear(); Activity.Title = "";
-            pendingTitle = ""; hasTurnTitle = false;
+            pendingTitle = ""; hasTurnTitle = false; publishedTurnKey = null;
             Activity.HasTurnRecord = false; Activity.TokenHistoryIncomplete = true;
             HasUnattributedUsage = true; previousTurns.Clear(); ResetAttention(); collaborationMode = "";
         }
@@ -316,9 +358,10 @@ namespace CodexRateMonitorNative
         private void ReadContext(Dictionary<string, object> payload)
         {
             string cwd = Text(payload, "cwd");
-            if (cwd.Length > 0)
+            if (cwd.Length > 0 && !String.Equals(Activity.WorkingDirectory, Clean(cwd, 2048), StringComparison.Ordinal))
             {
                 Activity.WorkingDirectory = Clean(cwd, 2048);
+                Activity.ProjectKey = TaskProjectIdentity.FromDirectory(Activity.WorkingDirectory);
                 string normalized = cwd.TrimEnd('/', '\\').Replace('\\', '/');
                 int split = normalized.LastIndexOf('/');
                 Activity.ProjectName = Clean(split >= 0 ? normalized.Substring(split + 1) : normalized, 100);
@@ -339,6 +382,11 @@ namespace CodexRateMonitorNative
             if (type == "task_started" || type == "turn_started")
             {
                 string turnId = Text(payload, "turn_id");
+                // Only the same recorded start proves a newly supplied ID belongs
+                // to this turn, rather than to a normal subsequent turn.
+                if (Activity.HasTurnRecord && Activity.TurnId.Length == 0 && turnId.Length > 0
+                    && recordTimestampKnown && Activity.StartedAtUtc == at)
+                { Activity.TurnId = Clean(turnId, 160); return; }
                 // Replayed starts must not move an accounting baseline or reopen a completed turn.
                 if (Activity.HasTurnRecord && ((turnId.Length > 0 && turnId == Activity.TurnId)
                     || (turnId.Length == 0 && recordTimestampKnown && Activity.StartedAtUtc == at))) return;
@@ -639,17 +687,75 @@ namespace CodexRateMonitorNative
         private bool ReadTitle(string text)
         {
             if (String.IsNullOrWhiteSpace(text)) return false;
-            string trimmed = text.Trim();
-            // Context and AGENTS blocks are not user task titles. Do not keep prompts wholesale.
-            if (trimmed.StartsWith("<", StringComparison.Ordinal) || trimmed.StartsWith("# AGENTS.md", StringComparison.Ordinal)
-                || trimmed.StartsWith("## Annotations", StringComparison.Ordinal)) return false;
-            string title = Clean(trimmed, 120);
+            string title = UserTitle(text);
             if (title.Length == 0) return false;
             // A submitted message can precede its task_started record. Keep it
             // for the next turn instead of relabeling the completed task.
             if (!Activity.HasTurnRecord || IsTerminal(Activity.State)) pendingTitle = title;
             else if (!hasTurnTitle) { Activity.Title = title; hasTurnTitle = true; }
             return true;
+        }
+
+        private static string UserTitle(string text)
+        {
+            string content = text.Trim();
+            // The extension may combine IDE context and the submitted prompt.
+            // Extract only explicit request headings, never context/file lists.
+            bool ideContext = content.StartsWith("# Files mentioned by", StringComparison.OrdinalIgnoreCase)
+                || content.StartsWith("# Context from my IDE", StringComparison.OrdinalIgnoreCase);
+            int request = RequestHeadingEnd(content);
+            if (request >= 0 && (ideContext || request == HeadingLength(content)))
+                content = content.Substring(request).Trim();
+            else if (ideContext) return "";
+            for (int wrappers = 0; wrappers < 16 && content.StartsWith("<", StringComparison.Ordinal); wrappers++)
+            {
+                string requestTag = content.StartsWith("<user_request>", StringComparison.Ordinal) ? "user_request"
+                    : content.StartsWith("<user_query>", StringComparison.Ordinal) ? "user_query" : null;
+                if (requestTag != null)
+                {
+                    int start = requestTag.Length + 2;
+                    int end = content.IndexOf("</" + requestTag + ">", start, StringComparison.Ordinal);
+                    if (end < 0) return "";
+                    content = content.Substring(start, end - start).Trim();
+                    break;
+                }
+                string contextTag = content.StartsWith("<environment_context>", StringComparison.Ordinal) ? "environment_context"
+                    : content.StartsWith("<user_instructions>", StringComparison.Ordinal) ? "user_instructions"
+                    : content.StartsWith("<permissions instructions>", StringComparison.Ordinal) ? "permissions instructions"
+                    : content.StartsWith("<skills_instructions>", StringComparison.Ordinal) ? "skills_instructions" : null;
+                if (contextTag == null) return "";
+                string close = "</" + contextTag + ">";
+                int endContext = content.IndexOf(close, StringComparison.Ordinal);
+                if (endContext < 0) return "";
+                content = content.Substring(endContext + close.Length).Trim();
+            }
+            if (content.StartsWith("<", StringComparison.Ordinal) || content.StartsWith("# AGENTS.md", StringComparison.Ordinal)
+                || content.StartsWith("## Annotations", StringComparison.Ordinal)) return "";
+            return Clean(content, 120);
+        }
+
+        private static int HeadingLength(string content)
+        { int end = content.IndexOf('\n'); return end < 0 ? content.Length : end + 1; }
+
+        private static int RequestHeadingEnd(string content)
+        {
+            const string heading = "My request for Codex:";
+            int start = 0;
+            while (start < content.Length)
+            {
+                int end = content.IndexOf('\n', start);
+                if (end < 0) end = content.Length;
+                int word = start;
+                while (word < end && (content[word] == '#' || content[word] == ' ' || content[word] == '\t')) word++;
+                int after = word + heading.Length;
+                if (after <= end && String.Compare(content, word, heading, 0, heading.Length, StringComparison.OrdinalIgnoreCase) == 0)
+                {
+                    while (after < end && Char.IsWhiteSpace(content[after])) after++;
+                    if (after == end) return end < content.Length ? end + 1 : end;
+                }
+                start = end + 1;
+            }
+            return -1;
         }
 
         private void ReadPlan(Dictionary<string, object> payload)
@@ -954,21 +1060,39 @@ namespace CodexRateMonitorNative
         private void QueueHistory(string path)
         { if (historyQueued.Add(path)) historyQueue.Enqueue(path); }
 
-        private void IndexTurn(TaskActivity activity)
+        private void IndexTurn(TaskActivity activity, string previousKey)
         {
+            // A previous key is supplied only for the very same parser turn.
+            // BeginTurn clears it before publishing a normal subsequent turn.
+            if (previousKey != null && previousKey != activity.Key) indexedTurns.Remove(previousKey);
             TaskActivity previous;
             if (!indexedTurns.TryGetValue(activity.Key, out previous))
             {
                 if (indexedTurns.Count >= MaximumIndexedTurns) { historyLimited = true; return; }
             }
-            else if (activity.LastActivityUtc < previous.LastActivityUtc) return;
-            else if (activity.LastActivityUtc == previous.LastActivityUtc && previous.TurnTokens != null
-                && activity.TurnTokens == null && !activity.AccountingReset) return;
+            else if (activity.LastActivityUtc < previous.LastActivityUtc
+                || (activity.LastActivityUtc == previous.LastActivityUtc && previous.TurnTokens != null
+                    && activity.TurnTokens == null && !activity.AccountingReset))
+            { indexedTurns[activity.Key] = EnrichMetadata(previous, activity); return; }
             // The index keeps only a short title, metadata and accounting. Tool
             // output, full prompts and plans are not retained as history.
-            TaskActivity saved = activity.Clone();
+            TaskActivity saved = EnrichMetadata(activity, previous).Clone();
             saved.Plan.Clear(); saved.WorkingDirectory = ""; saved.Tokens = saved.LastTokens = null;
             indexedTurns[activity.Key] = saved;
+        }
+
+        private static TaskActivity EnrichMetadata(TaskActivity primary, TaskActivity other)
+        {
+            if (other == null) return primary;
+            bool title = String.IsNullOrEmpty(primary.Title) && !String.IsNullOrEmpty(other.Title);
+            bool project = String.IsNullOrEmpty(primary.ProjectKey) && !String.IsNullOrEmpty(other.ProjectKey);
+            bool name = String.IsNullOrEmpty(primary.ProjectName) && !String.IsNullOrEmpty(other.ProjectName);
+            if (!title && !project && !name) return primary;
+            TaskActivity enriched = primary.Clone();
+            if (title) enriched.Title = other.Title;
+            if (project) enriched.ProjectKey = other.ProjectKey;
+            if (name) enriched.ProjectName = other.ProjectName;
+            return enriched;
         }
 
         private void AdvanceHistory(DateTimeOffset now)
@@ -1012,7 +1136,8 @@ namespace CodexRateMonitorNative
                 if (!turns.TryGetValue(live.Key, out previous) || live.LastActivityUtc > previous.LastActivityUtc
                     || (live.LastActivityUtc == previous.LastActivityUtc && liveKnown
                         && (previous.TurnTokens == null || !previous.TurnTokens.TotalTokens.HasValue)))
-                    turns[live.Key] = live;
+                    turns[live.Key] = EnrichMetadata(live, previous);
+                else turns[live.Key] = EnrichMetadata(previous, live);
             }
             var current = turns.Where(pair => liveKeys.Contains(pair.Key) &&
                 (!String.IsNullOrEmpty(pair.Value.AttentionKind) || pair.Value.State == TaskActivityState.WaitingForInput
@@ -1054,7 +1179,7 @@ namespace CodexRateMonitorNative
             next.MaxTaskTokens = maximum ?? (next.StatisticsPartial ? null : (long?)0);
             // Only retain the short display title. Do not clone accounting or
             // retain another task history solely to label this statistic.
-            next.MaxTaskTitle = maximumTask == null ? null : maximumTask.Title ?? "";
+            next.MaxTaskTitle = maximumTask == null ? null : turns[maximumKey].Title ?? "";
         }
 
         private long? SumPeriod(TaskActivitySnapshot next, DateTime start, DateTime today)
@@ -1148,16 +1273,17 @@ namespace CodexRateMonitorNative
             private bool initialized;
             private readonly bool followTail;
             private readonly TimeZoneInfo localZone;
-            private readonly Action<TaskActivity> indexTurn;
+            private readonly Action<TaskActivity, string> indexTurn;
+            private int deferredLineBytes;
             private readonly List<TaskActivityChange> transitions = new List<TaskActivityChange>();
             public bool HasSkippedLine { get; private set; }
-            public bool HasPendingLine { get { return partialLine.Length > 0 || discardLine; } }
+            public bool HasPendingLine { get { return partialLine.Length > 0 || deferredLineBytes > 0 || discardLine; } }
             private DateTime lastWriteUtc;
             private byte[] guard = new byte[0];
             public long Position { get; private set; }
             public TaskLogParser Parser { get; private set; }
 
-            public FileCursor(string sourcePath, bool tail, TimeZoneInfo zone, Action<TaskActivity> record)
+            public FileCursor(string sourcePath, bool tail, TimeZoneInfo zone, Action<TaskActivity, string> record)
             { path = sourcePath; followTail = tail; localZone = zone; indexTurn = record; CreateParser(); }
 
             private void CreateParser()
@@ -1175,21 +1301,22 @@ namespace CodexRateMonitorNative
             { TaskActivityChange[] result = transitions.ToArray(); transitions.Clear(); return result; }
 
             public bool IsCurrent(FileInfo info)
-            { return initialized && Position == info.Length && lastWriteUtc == info.LastWriteTimeUtc; }
+            { return initialized && Position + deferredLineBytes == info.Length && lastWriteUtc == info.LastWriteTimeUtc; }
 
             public int Read(FileInfo info, DateTimeOffset now, int budget, out bool wasReset)
             {
                 wasReset = false;
-                if (budget <= 0 || (initialized && info.Length == Position && info.LastWriteTimeUtc == lastWriteUtc)) return 0;
+                if (budget <= 0 || IsCurrent(info)) return 0;
                 using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read,
                     FileShare.ReadWrite | FileShare.Delete, 16384, FileOptions.SequentialScan))
                 {
                     bool replaced = initialized && (stream.Length < Position || !MatchesGuard(stream)
-                        || (stream.Length == Position && info.LastWriteTimeUtc != lastWriteUtc));
+                        || (stream.Length == Position + deferredLineBytes && info.LastWriteTimeUtc != lastWriteUtc));
                     if (replaced)
                     {
                         CreateParser(); transitions.Clear();
-                        Position = 0; partialLine.SetLength(0); discardLine = false; initialized = false; HasSkippedLine = false;
+                        Position = 0; partialLine.SetLength(0); deferredLineBytes = 0;
+                        discardLine = false; initialized = false; HasSkippedLine = false;
                         wasReset = true;
                     }
                     int used = 0;
@@ -1197,16 +1324,39 @@ namespace CodexRateMonitorNative
                     {
                         // Preserve metadata from the head, then follow the recent tail. Missing
                         // cumulative history is explicitly recorded; no invented turn totals.
+                        // Both readers must see a complete bounded first record.
+                        // Reserve a tail slice; defer until the scan has enough budget.
+                        if (budget < TaskLogParser.MaximumLineBytes + 1 + 16384) return 0;
                         int head = Math.Min(65536, budget / 4);
                         used += ReadBytes(stream, 0, head, now);
+                        // Ordinary small metadata keeps the original broad tail.
+                        // Extend only an unresolved first record, not every head.
+                        while (!Parser.HasSessionIdentity && partialLine.Length > 0
+                            && used < TaskLogParser.MaximumLineBytes + 1)
+                        {
+                            int headRead = ReadBytes(stream, Position,
+                                Math.Min(16384, TaskLogParser.MaximumLineBytes + 1 - used), now);
+                            used += headRead;
+                            if (headRead == 0) break;
+                        }
                         Parser.MarkHistoryGap();
                         long tail = Math.Max(Position, stream.Length - Math.Max(1, budget - used));
                         Position = tail; partialLine.SetLength(0); discardLine = tail > 0;
                     }
                     initialized = true;
+                    deferredLineBytes = 0;
                     stream.Position = Position;
                     used += ReadBytes(stream, Position, budget - used, now);
                     lastWriteUtc = info.LastWriteTimeUtc;
+                    if (!followTail && partialLine.Length > 16384)
+                    {
+                        // Re-read a large incomplete record at the next changed or
+                        // chunked scan. The byte budget still applies; 4,096 history
+                        // cursors never each keep a 512 KiB prompt buffer resident.
+                        deferredLineBytes = (int)partialLine.Length;
+                        Position -= deferredLineBytes;
+                        partialLine.Dispose(); partialLine = new MemoryStream();
+                    }
                     if (Position == stream.Length && partialLine.Length == 0 && partialLine.Capacity > 0)
                     { partialLine.Dispose(); partialLine = new MemoryStream(); }
                     int guardLength = (int)Math.Min(64, Position);
@@ -1255,10 +1405,10 @@ namespace CodexRateMonitorNative
                         }
                         else if (!discardLine)
                         {
-                            // Historical accounting needs small lifecycle/token records,
-                            // not complete prompt/tool bodies. Oversized records are skipped
-                            // and coverage stays explicitly partial.
-                            if (partialLine.Length >= (followTail ? TaskLogParser.MaximumLineBytes : 16384))
+                            // Metadata and user prompts can exceed 16 KiB. Both
+                            // readers must accept the same bounded lines, or they
+                            // invent duplicate session identities and empty titles.
+                            if (partialLine.Length >= TaskLogParser.MaximumLineBytes)
                             {
                                 partialLine.Dispose(); partialLine = new MemoryStream();
                                 discardLine = true; HasSkippedLine = true;
