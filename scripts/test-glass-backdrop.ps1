@@ -91,8 +91,13 @@ internal static class GlassBackdropSmoke
         }
 
         Set(style, "Backdrop", "none");
+        // Isolate card alpha from the default theme's explicit gradient ends.
+        // Both endpoints must follow the transparent outer/half-alpha card
+        // fixture so its exact composited pixel value remains meaningful.
         Set(style, "Background", "#EDCCA100");
+        Set(style, "BackgroundEnd", "inherit");
         Set(style, "CardBackground", "#FFF2D980");
+        Set(style, "CardBackgroundEnd", "inherit");
         Set(style, "Border", "#00000000");
         Set(style, "Text", "#00000000");
         Set(style, "MutedText", "#00000000");

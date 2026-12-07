@@ -44,12 +44,20 @@ internal static class OverlayDpiSmoke
         catch (TargetInvocationException error) { throw new Exception(name + " failed", error.InnerException); }
     }
     // Exact bar colors and red/blue glyph masks require an opaque, neutral
-    // fixture palette. Glass and autumn defaults have their own regression tests.
+    // fixture palette. Glass and botanical defaults have their own regression tests.
     private static void ConfigureQuotaFixture(object settings)
     {
         Set(Get(settings, "Tasks"), "Enabled", false);
         object style = Get(settings, "Style");
         Set(style, "Backdrop", "none");
+        Set(style, "Ornament", "none");
+        Set(style, "HeadingFontFamily", "");
+        Set(style, "HeadingFontWeight", 700);
+        // This fixture measures the original flat cards and UI-font glyphs;
+        // newer default gradients and heading faces are tested independently.
+        foreach (string component in new[] { "BackgroundEnd", "CardBackgroundEnd", "TaskCardBackground",
+            "TaskRowBackground", "StatisticsBackground", "TaskTokenText", "Divider", "SurfaceHighlight" })
+            Set(style, component, "inherit");
         Set(style, "Background", "#F7F7F5");
         Set(style, "CardBackground", "#FFFFFF");
         Set(style, "Border", "#D8D8D4");
@@ -330,14 +338,17 @@ internal static class OverlayDpiSmoke
         try { trackingWidth = SystemInformation.MaxWindowTrackSize.Width; }
         finally { SetThreadDpiAwarenessContext(previousContext); }
         int dpi = Math.Max(96, (int)Math.Ceiling((trackingWidth + 64) * 96d / (702 * 1.7)));
-        Size expected = new Size((int)Math.Round(702 * (float)(1.7 * dpi / 96d)),
-            (int)Math.Round(40 * (float)(1.7 * dpi / 96d)));
-        Check(expected.Width > trackingWidth, "oversized fixture does not exceed the host limit");
+        foreach (bool botanical in new[] { false, true })
         foreach (string mode in new string[] { "desktop", "attach" })
         {
+            int logicalHeight = 40 + (botanical ? 24 : 0);
+            Size expected = new Size((int)Math.Round(702 * (float)(1.7 * dpi / 96d)),
+                (int)Math.Round(logicalHeight * (float)(1.7 * dpi / 96d)));
+            Check(expected.Width > trackingWidth, "oversized fixture does not exceed the host limit");
             object settings = Activator.CreateInstance(settingsType, true);
             ConfigureQuotaFixture(settings);
             Set(settings, "OverlayMode", mode); Set(Get(settings, "Style"), "Scale", 2d);
+            Set(Get(settings, "Style"), "Ornament", botanical ? "botanical" : "none");
             using (var overlay = (Form)Activator.CreateInstance(overlayType, new object[] { settings }))
             using (var preview = (Control)Activator.CreateInstance(previewType, true))
             {
@@ -347,11 +358,11 @@ internal static class OverlayDpiSmoke
                 foreach (int nextDpi in new int[] { dpi, 96, dpi })
                 {
                     SendDpi(overlay, nextDpi);
-                    Size pixels = nextDpi == dpi ? expected : new Size(1193, 68);
+                    Size pixels = nextDpi == dpi ? expected : new Size(1193, (int)Math.Round(logicalHeight * 1.7f));
                     Rect native;
                     Rect diagnosticNative;
                     bool hasNative = GetWindowRect(handle, out diagnosticNative);
-                    Check(overlay.Size == pixels, mode + " overlay is capped by the host's tracking limit: " +
+                    Check(overlay.Size == pixels, mode + " / botanical=" + botanical + " overlay is capped by the host's tracking limit: " +
                         overlay.Size + " vs " + pixels + "; managed=" + overlay.Bounds +
                         " client=" + overlay.ClientRectangle + " native=" + (hasNative ?
                         Rectangle.FromLTRB(diagnosticNative.Left, diagnosticNative.Top,
@@ -364,7 +375,7 @@ internal static class OverlayDpiSmoke
                 }
             }
         }
-        Console.WriteLine("PASS oversized native/managed overlay bounds and preview parity across the host tracking limit in both modes.");
+        Console.WriteLine("PASS oversized native/managed overlay bounds and preview parity across the host tracking limit in both modes, with and without the 24-pixel botanical header.");
     }
 
     private static void Run(Assembly assembly, string captures)

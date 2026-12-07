@@ -39,6 +39,14 @@ namespace CodexRateMonitorBridge
                 start.RedirectStandardOutput = true;
                 start.RedirectStandardError = true;
                 start.EnvironmentVariables[ChildMarker] = "1";
+                // Framework creates and auto-flushes a text writer for stdin,
+                // even when only BaseStream is used. Suppress its BOM before
+                // Process.Start. UTF-16 without a preamble only sets the local
+                // managed encoding; unlike UTF-8 it needs no console-code-page
+                // API, so this also works when VS Code has no attached console.
+                // Open our input first to retain its original raw read mode.
+                Stream parentInput = Console.OpenStandardInput();
+                Console.InputEncoding = new UnicodeEncoding(false, false);
                 child = Process.Start(start);
                 var state = new BridgeState();
                 bool observe = Array.IndexOf(args, "app-server") >= 0;
@@ -57,7 +65,7 @@ namespace CodexRateMonitorBridge
                     closeInput();
                     try { if (!running.HasExited) running.Kill(); } catch { }
                 };
-                var stdin = StartPump(Console.OpenStandardInput(), child.StandardInput.BaseStream,
+                var stdin = StartPump(parentInput, child.StandardInput.BaseStream,
                     observe ? new LineObserver(state.ObserveClient, state.MarkIncomplete) : null, closeInput, closeInput);
                 var stdout = StartPump(child.StandardOutput.BaseStream, Console.OpenStandardOutput(),
                     observe ? new LineObserver(state.ObserveServer, state.MarkIncomplete) : null, null, brokenConsumer);

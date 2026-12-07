@@ -24,6 +24,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Web.Script.Serialization;
@@ -33,6 +34,7 @@ internal static class BridgeRegression
 {
     private static readonly JavaScriptSerializer Json = new JavaScriptSerializer();
     private static int checks;
+    [DllImport("kernel32.dll")] private static extern uint GetConsoleCP();
     private static void Check(bool value, string message) { checks++; if (!value) throw new Exception(message); }
     private static Dictionary<string, object> Snapshot(BridgeState state)
     { return (Dictionary<string, object>)Json.DeserializeObject(state.Snapshot(12, 34)); }
@@ -210,6 +212,9 @@ internal static class BridgeRegression
         start.StandardOutputEncoding = start.StandardErrorEncoding = new UTF8Encoding(false);
         start.EnvironmentVariables["CODEX_MONITOR_REAL_CLI"] = fixture;
         start.EnvironmentVariables.Remove("CODEX_MONITOR_BRIDGE_CHILD");
+        // The test driver must not add a preamble of its own before the bytes
+        // under test. This setter also works with no attached Windows console.
+        Console.InputEncoding = new UnicodeEncoding(false, false);
         return Process.Start(start);
     }
 
@@ -245,6 +250,43 @@ internal static class BridgeRegression
         try { process.WaitForExit(2000); } catch { }
     }
 
+    private static void CheckBytes(byte[] actual, byte[] expected, string scenario)
+    {
+        int first = 0;
+        while (first < actual.Length && first < expected.Length && actual[first] == expected[first]) first++;
+        Check(first == actual.Length && first == expected.Length,
+            scenario + " changed bytes (expected " + expected.Length + ", actual " + actual.Length +
+            ", first difference " + first + ").");
+    }
+
+    private static void RawBytes(string bridge, string fixture, string[] args, string scenario)
+    {
+        using (Process process = Start(bridge, fixture, args))
+        using (var output = new Capture(process.StandardOutput.BaseStream))
+        using (var error = new Capture(process.StandardError.BaseStream))
+        {
+            string name = process.Id + "-" + process.StartTime.ToUniversalTime().Ticks + ".json";
+            // Real input BOM bytes are data and must survive exactly; the relay
+            // must prevent its own writer preamble, never strip input bytes.
+            byte[] input = new byte[] { 239, 187, 191, 255, 254 }.Concat(
+                Enumerable.Range(0, 300000).Select(i => (byte)(i % 256))).ToArray();
+            Exception writeError = null;
+            var stdin = new Thread(delegate()
+            {
+                try { process.StandardInput.BaseStream.Write(input, 0, input.Length); process.StandardInput.Close(); }
+                catch (Exception failed) { writeError = failed; }
+            });
+            stdin.IsBackground = true; stdin.Start();
+            Check(ExitWithin(process, 15000), "Simultaneous large stdin/stdout/stderr deadlocked");
+            Check(stdin.Join(3000) && writeError == null && (output.Finish() & error.Finish()), "Large pipe transfer did not drain cleanly");
+            Check(process.ExitCode == 23, "Relay changed nonzero child exit code");
+            CheckBytes(output.Bytes.ToArray(), Enumerable.Repeat((byte)65, 200000).Concat(input).ToArray(), scenario + " raw stdout");
+            CheckBytes(error.Bytes.ToArray(), Enumerable.Repeat((byte)90, 200000).ToArray(), scenario + " raw stderr");
+            string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CodexRateMonitor", "bridge", name);
+            Check(!File.Exists(path), "Bridge exit left its status snapshot");
+        }
+    }
+
     private static void EndToEnd(string bridge, string fixture)
     {
         string[] values = { "", "space path", "C:\\last\\", "quote\"slash\\", "中文参数" };
@@ -257,27 +299,12 @@ internal static class BridgeRegression
             string result = Encoding.UTF8.GetString(output.Bytes.ToArray());
             Check(error.Bytes.Length == 0 && Json.Deserialize<string[]>(result).SequenceEqual(values), "Child argv or stdout changed");
         }
-        using (Process process = Start(bridge, fixture, new[] { "--fixture-bytes", "app-server" }))
-        using (var output = new Capture(process.StandardOutput.BaseStream))
-        using (var error = new Capture(process.StandardError.BaseStream))
-        {
-            string name = process.Id + "-" + process.StartTime.ToUniversalTime().Ticks + ".json";
-            byte[] input = Enumerable.Range(0, 300000).Select(i => (byte)(i % 256)).ToArray();
-            Exception writeError = null;
-            var stdin = new Thread(delegate()
-            {
-                try { process.StandardInput.BaseStream.Write(input, 0, input.Length); process.StandardInput.Close(); }
-                catch (Exception failed) { writeError = failed; }
-            });
-            stdin.IsBackground = true; stdin.Start();
-            Check(ExitWithin(process, 15000), "Simultaneous large stdin/stdout/stderr deadlocked");
-            Check(stdin.Join(3000) && writeError == null && (output.Finish() & error.Finish()), "Large pipe transfer did not drain cleanly");
-            Check(process.ExitCode == 23, "Relay changed nonzero child exit code");
-            Check(output.Bytes.ToArray().SequenceEqual(Enumerable.Repeat((byte)65, 200000).Concat(input)), "Raw stdout changed");
-            Check(error.Bytes.ToArray().SequenceEqual(Enumerable.Repeat((byte)90, 200000)), "Raw stderr changed");
-            string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CodexRateMonitor", "bridge", name);
-            Check(!File.Exists(path), "Bridge exit left its status snapshot");
-        }
+        RawBytes(bridge, fixture, new[] { "--fixture-bytes", "app-server" }, "Native relay");
+        // Exercise the production entry point after a BOM-bearing encoding
+        // was selected, in a real Windows process with no attached console.
+        // This catches both accidental preambles and SetConsoleCP regressions.
+        RawBytes(typeof(BridgeRegression).Assembly.Location, fixture,
+            new[] { "--regression-bom-relay", "--fixture-bytes", "app-server" }, "Headless BOM relay");
         using (Process process = Start(bridge, fixture, new[] { "--fixture-bytes", "app-server" }))
         using (var error = new Capture(process.StandardError.BaseStream))
         {
@@ -320,15 +347,25 @@ internal static class BridgeRegression
         }
     }
 
-    [STAThread] private static void Main(string[] args)
+    [STAThread] private static int Main(string[] args)
     {
         try
         {
+            if (args.Length > 0 && args[0] == "--regression-bom-relay")
+            {
+                Check(GetConsoleCP() == 0, "BOM relay fixture unexpectedly has an attached console");
+                Console.InputEncoding = new UnicodeEncoding(false, true);
+                Check(Console.InputEncoding.GetPreamble().Length == 2, "BOM relay precondition failed");
+                int result = Program.Main(args.Skip(1).ToArray());
+                Check(GetConsoleCP() == 0, "Relay changed the native console attachment");
+                return result;
+            }
             Protocol(); BytesAndFailure(Path.GetDirectoryName(typeof(BridgeRegression).Assembly.Location));
             if (args.Length > 1) EndToEnd(args[0], args[1]);
             Console.WriteLine("PASS " + checks + " bridge assertions: true request lifecycles, bounded/private snapshots, raw bytes, failures" + (args.Length > 1 ? ", native argv/exit/concurrent pipes." : " (native process checks deferred to Windows)."));
+            return 0;
         }
-        catch (Exception error) { Console.Error.WriteLine("FAIL " + error); Environment.ExitCode = 1; }
+        catch (Exception error) { Console.Error.WriteLine("FAIL " + error); return 1; }
     }
 }
 '@ | Set-Content -LiteralPath $testSource -Encoding UTF8
