@@ -12,6 +12,7 @@ namespace CodexRateMonitorNative
         Disabled,
         NativeAcrylic,
         NativeBlur,
+        InputPassthrough,
         HighContrast,
         RemoteSession,
         TransparencyDisabled,
@@ -109,6 +110,18 @@ namespace CodexRateMonitorNative
                     panelBounds.Width < 1 || panelBounds.Height < 1)
                 {
                     Hide();
+                    return;
+                }
+                // A non-layered DWM surface cannot guarantee click-through to
+                // other processes. HTTRANSPARENT only covers the owning thread,
+                // and a disabled top-level window can still block hit testing.
+                // Attachment mode therefore keeps the layered foreground alone
+                // and requests the readable fallback. Desktop mode has an
+                // interactive foreground covering the material's inset region.
+                if (GlassNative.RequiresInputPassthrough(foreground.Handle))
+                {
+                    ReleaseBackdrop();
+                    status = GlassBackdropStatus.InputPassthrough;
                     return;
                 }
                 RefreshEnvironment();
@@ -338,7 +351,7 @@ namespace CodexRateMonitorNative
                     case 0x0085: // WM_NCPAINT: no border or caption.
                         message.Result = IntPtr.Zero;
                         return;
-                    case 0x0084: // WM_NCHITTEST. WS_DISABLED also excludes input.
+                    case 0x0084: // WM_NCHITTEST; desktop foreground owns input.
                         message.Result = new IntPtr(-1);
                         return;
                     case 0x0021: // WM_MOUSEACTIVATE.
@@ -395,6 +408,7 @@ namespace CodexRateMonitorNative
 
         [DllImport("user32.dll")] internal static extern bool IsWindowVisible(IntPtr window);
         [DllImport("user32.dll")] internal static extern bool IsIconic(IntPtr window);
+        [DllImport("user32.dll", EntryPoint = "GetWindowLongW")] private static extern int GetWindowLong(IntPtr window, int index);
         [DllImport("user32.dll")] internal static extern IntPtr GetWindow(IntPtr window, uint command);
         [DllImport("user32.dll")] internal static extern bool ShowWindow(IntPtr window, int command);
         [DllImport("user32.dll", SetLastError = true)] internal static extern bool ClientToScreen(IntPtr window, ref NativePoint point);
@@ -415,6 +429,11 @@ namespace CodexRateMonitorNative
         [DllImport("user32.dll")] private static extern bool EndPaint(IntPtr window, ref PaintInfo paint);
         [DllImport("user32.dll")] private static extern int FillRect(IntPtr dc, ref NativeRect rect, IntPtr brush);
         [DllImport("gdi32.dll")] private static extern IntPtr GetStockObject(int index);
+
+        internal static bool RequiresInputPassthrough(IntPtr window)
+        {
+            return (GetWindowLong(window, -20) & 0x00000020) != 0;
+        }
 
         internal static bool IsAllowed(out GlassBackdropStatus status)
         {

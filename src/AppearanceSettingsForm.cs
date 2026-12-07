@@ -354,7 +354,7 @@ namespace CodexRateMonitorNative
                 (decimal)(StyleSettings.MaximumScale * 100), 1, 2);
             opacity = CreateNumber(50, 100, 5, 0);
             cornerRadius = CreateNumber(0, 20, 1, 0);
-            backdrop = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 150 };
+            backdrop = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 130 };
             backdrop.Items.AddRange(new object[] { I18n.T("BackdropNone"), I18n.T("BackdropAcrylic") });
             backdrop.SelectedIndexChanged += ControlChanged;
             backgroundOpacity = CreateNumber(0, 100, 1, 0);

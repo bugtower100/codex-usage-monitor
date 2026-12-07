@@ -43,6 +43,25 @@ internal static class OverlayDpiSmoke
         try { return instance.GetType().GetMethod(name).Invoke(instance, args); }
         catch (TargetInvocationException error) { throw new Exception(name + " failed", error.InnerException); }
     }
+    // Exact bar colors and red/blue glyph masks require an opaque, neutral
+    // fixture palette. Glass and autumn defaults have their own regression tests.
+    private static void ConfigureQuotaFixture(object settings)
+    {
+        Set(Get(settings, "Tasks"), "Enabled", false);
+        object style = Get(settings, "Style");
+        Set(style, "Backdrop", "none");
+        Set(style, "Background", "#F7F7F5");
+        Set(style, "CardBackground", "#FFFFFF");
+        Set(style, "Border", "#D8D8D4");
+        Set(style, "Text", "#252525");
+        Set(style, "MutedText", "#727272");
+        Set(style, "Track", "#EAEAE7");
+        Set(style, "Primary", "#4F8CFF");
+        Set(style, "Secondary", "#8A63D2");
+        Set(style, "Warning", "#E6A23C");
+        Set(style, "Danger", "#E45757");
+    }
+
     private static void Check(bool value, string message)
     {
         if (nativeError != null) throw new Exception("native window callback failed", nativeError);
@@ -149,11 +168,7 @@ internal static class OverlayDpiSmoke
         foreach (int available in new int[] { 2, 12 })
         {
             object settings = Activator.CreateInstance(settingsType, true);
-            // Exercise the original quota-card geometry independently of the task footer.
-            Set(Get(settings, "Tasks"), "Enabled", false);
-            Set(Get(settings, "Style"), "Backdrop", "none");
-            Set(Get(settings, "Style"), "Background", "#F7F7F5");
-            Set(Get(settings, "Style"), "CardBackground", "#FFFFFF");
+            ConfigureQuotaFixture(settings);
             Set(settings, "Language", language); Set(settings, "DisplayLines", lines);
             // Compare complete absolute-date glyphs; countdown formatting and
             // highlighting are separate customization behavior.
@@ -241,11 +256,7 @@ internal static class OverlayDpiSmoke
         foreach (int dpi in new int[] { 96, 192 })
         {
             object settings = Activator.CreateInstance(settingsType, true);
-            // Exercise the original quota-card geometry independently of the task footer.
-            Set(Get(settings, "Tasks"), "Enabled", false);
-            Set(Get(settings, "Style"), "Backdrop", "none");
-            Set(Get(settings, "Style"), "Background", "#F7F7F5");
-            Set(Get(settings, "Style"), "CardBackground", "#FFFFFF");
+            ConfigureQuotaFixture(settings);
             Set(settings, "Language", language);
             Set(settings, "DisplayLines", lines);
             Set(settings, "OverlayMode", "desktop");
@@ -325,11 +336,7 @@ internal static class OverlayDpiSmoke
         foreach (string mode in new string[] { "desktop", "attach" })
         {
             object settings = Activator.CreateInstance(settingsType, true);
-            // Exercise the original quota-card geometry independently of the task footer.
-            Set(Get(settings, "Tasks"), "Enabled", false);
-            Set(Get(settings, "Style"), "Backdrop", "none");
-            Set(Get(settings, "Style"), "Background", "#F7F7F5");
-            Set(Get(settings, "Style"), "CardBackground", "#FFFFFF");
+            ConfigureQuotaFixture(settings);
             Set(settings, "OverlayMode", mode); Set(Get(settings, "Style"), "Scale", 2d);
             using (var overlay = (Form)Activator.CreateInstance(overlayType, new object[] { settings }))
             using (var preview = (Control)Activator.CreateInstance(previewType, true))
@@ -368,11 +375,7 @@ internal static class OverlayDpiSmoke
         foreach (double scale in new double[] { 0.5, 1.0, 2.0 })
         {
             object settings = Activator.CreateInstance(settingsType, true);
-            // Exercise the original quota-card geometry independently of the task footer.
-            Set(Get(settings, "Tasks"), "Enabled", false);
-            Set(Get(settings, "Style"), "Backdrop", "none");
-            Set(Get(settings, "Style"), "Background", "#F7F7F5");
-            Set(Get(settings, "Style"), "CardBackground", "#FFFFFF");
+            ConfigureQuotaFixture(settings);
             Set(settings, "Language", language);
             Set(settings, "DisplayLines", lines);
             Set(settings, "ShowResetCredits", credits);

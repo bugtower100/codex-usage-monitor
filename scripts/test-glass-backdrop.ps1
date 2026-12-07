@@ -14,6 +14,7 @@ $testExe = Join-Path $testDirectory 'GlassBackdropSmoke.exe'
 @'
 using System;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.IO;
 using System.Reflection;
@@ -115,6 +116,12 @@ internal static class GlassBackdropSmoke
     {
         public bool Pattern;
         public bool Layered;
+        public bool ClickThrough;
+        public void SetClickThrough(bool value)
+        {
+            ClickThrough = value;
+            RecreateHandle();
+        }
         protected override bool ShowWithoutActivation { get { return true; } }
         protected override CreateParams CreateParams
         {
@@ -122,7 +129,8 @@ internal static class GlassBackdropSmoke
             {
                 CreateParams cp = base.CreateParams;
                 cp.ExStyle |= 0x80 | 0x08000000;
-                if (Layered) cp.ExStyle |= 0x80000 | 0x20;
+                if (Layered) cp.ExStyle |= 0x80000;
+                if (ClickThrough) cp.ExStyle |= 0x20;
                 return cp;
             }
         }
@@ -140,6 +148,42 @@ internal static class GlassBackdropSmoke
         using (Graphics graphics = Graphics.FromImage(bitmap))
             graphics.CopyFromScreen(foreground.Location, Point.Empty, foreground.Size);
         return bitmap;
+    }
+
+    private static void PresentForeground(Form foreground, Rectangle panel, float radius)
+    {
+        using (var surface = new Bitmap(foreground.Width, foreground.Height, PixelFormat.Format32bppPArgb))
+        {
+            using (Graphics graphics = Graphics.FromImage(surface))
+            using (var path = new GraphicsPath())
+            using (var brush = new SolidBrush(Color.FromArgb(55, 245, 220, 180)))
+            {
+                graphics.Clear(Color.Transparent);
+                graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                float diameter = radius * 2;
+                path.AddArc(panel.Left, panel.Top, diameter, diameter, 180, 90);
+                path.AddArc(panel.Right - diameter, panel.Top, diameter, diameter, 270, 90);
+                path.AddArc(panel.Right - diameter, panel.Bottom - diameter, diameter, diameter, 0, 90);
+                path.AddArc(panel.Left, panel.Bottom - diameter, diameter, diameter, 90, 90);
+                path.CloseFigure();
+                graphics.FillPath(brush, path);
+            }
+            Static("LayeredWindowSurface", "Present", foreground.Handle, surface, 1d);
+        }
+    }
+
+    private static void CheckHitTarget(NativePoint point, IntPtr expected, string context)
+    {
+        IntPtr actual = WindowFromPoint(point);
+        Check(actual == expected, context + " (UI thread): expected " + expected + ", got " + actual);
+        // A worker-thread probe must also pass. HTTRANSPARENT by itself only
+        // changes same-thread WindowFromPoint queries and would hide a bug here.
+        IntPtr otherThread = IntPtr.Zero;
+        var probe = new Thread(delegate() { otherThread = WindowFromPoint(point); });
+        probe.IsBackground = true;
+        probe.Start();
+        Check(probe.Join(2000), context + ": cross-thread hit-test timed out");
+        Check(otherThread == expected, context + " (other thread): expected " + expected + ", got " + otherThread);
     }
 
     private static void NativeLifecycle(string captures, bool requireNative)
@@ -161,25 +205,43 @@ internal static class GlassBackdropSmoke
             IntPtr initialFocus = GetForegroundWindow();
             pattern.Show();
             foreground.Show();
-            using (var surface = new Bitmap(300, 120, PixelFormat.Format32bppPArgb))
-            {
-                using (Graphics graphics = Graphics.FromImage(surface))
-                    graphics.Clear(Color.FromArgb(55, 245, 220, 180));
-                Static("LayeredWindowSurface", "Present", foreground.Handle, surface, 1d);
-            }
+            Rectangle panel = new Rectangle(8, 12, 284, 100);
+            PresentForeground(foreground, panel, 14f);
             Pump();
             Check(GetForegroundWindow() == initialFocus, "showing passive windows stole focus");
             object controller = Activator.CreateInstance(TypeOf("GlassBackdrop"), new object[] { foreground });
             try
             {
-                Rectangle panel = new Rectangle(8, 12, 284, 100);
                 Call(controller, "Update", panel, 14d, "none", Color.FromArgb(69, 229, 184, 116));
                 Check(!(bool)Get(controller, "IsActive") && !(bool)Get(controller, "RequiresOpaqueFallback"), "none mode did not disable the material");
+                var hit = new NativePoint { X = foreground.Left + 100, Y = foreground.Top + 60 };
+                var corner = new NativePoint { X = foreground.Left + panel.Left + 1, Y = foreground.Top + panel.Top + 1 };
+                CheckHitTarget(hit, foreground.Handle, "baseline desktop surface did not receive input");
+                CheckHitTarget(corner, pattern.Handle, "baseline transparent rounded corner blocked input");
                 if (!string.IsNullOrEmpty(captures))
                 {
                     Directory.CreateDirectory(captures);
                     using (Bitmap image = Capture(foreground)) image.Save(Path.Combine(captures, "glass-native-disabled.png"));
                 }
+
+                // Attachment is globally click-through. A non-layered material
+                // must not be allocated below that surface, even on a capable
+                // OS: disabled/HTTRANSPARENT native windows can intercept it.
+                foreground.SetClickThrough(true);
+                PresentForeground(foreground, panel, 14f);
+                Call(controller, "Update", panel, 14d, "acrylic", Color.FromArgb(69, 229, 184, 116));
+                Pump();
+                Check(!(bool)Get(controller, "NativeApplied") && !(bool)Get(controller, "IsActive") &&
+                    (bool)Get(controller, "RequiresOpaqueFallback") &&
+                    Get(controller, "Status").ToString() == "InputPassthrough" &&
+                    (IntPtr)Get(controller, "BackdropHandle") == IntPtr.Zero,
+                    "click-through attachment did not use the material-free readable fallback");
+                CheckHitTarget(hit, pattern.Handle, "attachment surface intercepted input to the underlying window");
+                CheckHitTarget(corner, pattern.Handle, "attachment transparent corner intercepted input");
+                Console.WriteLine("PASS attachment fallback and cross-thread hit testing preserve click-through.");
+
+                foreground.SetClickThrough(false);
+                PresentForeground(foreground, panel, 14f);
                 Call(controller, "Update", panel, 14d, "acrylic", Color.FromArgb(69, 229, 184, 116));
                 Pump();
                 bool applied = (bool)Get(controller, "NativeApplied");
@@ -200,8 +262,8 @@ internal static class GlassBackdropSmoke
                 Check((extended & (0x80 | 0x08000000 | 0x20)) == (0x80 | 0x08000000 | 0x20), "passive material styles missing");
                 Check((extended & 0x80000) == 0, "material incorrectly uses the layered foreground presentation path");
                 Check(SendMessage(material, 0x0084, IntPtr.Zero, IntPtr.Zero).ToInt64() == -1, "material does not return HTTRANSPARENT");
-                var hit = new NativePoint { X = foreground.Left + 100, Y = foreground.Top + 60 };
-                Check(WindowFromPoint(hit) != material, "material intercepted native pointer targeting");
+                CheckHitTarget(hit, foreground.Handle, "material intercepted desktop pointer targeting");
+                CheckHitTarget(corner, pattern.Handle, "material intercepted input through the transparent rounded corner");
                 Check(GetForegroundWindow() == initialFocus, "enabling material stole focus");
                 if (!string.IsNullOrEmpty(captures))
                     using (Bitmap image = Capture(foreground)) image.Save(Path.Combine(captures, "glass-native-requested.png"));
@@ -211,19 +273,40 @@ internal static class GlassBackdropSmoke
                 Check(GetWindowRect(material, out rect) && rect.Left == foreground.Left + panel.Left &&
                     rect.Top == foreground.Top + panel.Top && rect.Right - rect.Left == panel.Width,
                     "material did not track foreground movement and panel-only bounds");
-                Call(controller, "Update", new Rectangle(5, 7, 250, 90), 28d, "acrylic", Color.FromArgb(69, 229, 184, 116));
+                Rectangle resizedPanel = new Rectangle(5, 7, 250, 90);
+                PresentForeground(foreground, resizedPanel, 28f);
+                Call(controller, "Update", resizedPanel, 28d, "acrylic", Color.FromArgb(69, 229, 184, 116));
                 Check(GetWindowRect(material, out rect) && rect.Right - rect.Left == 250 && rect.Bottom - rect.Top == 90,
                     "material did not accept updated DPI geometry");
+                corner = new NativePoint { X = foreground.Left + resizedPanel.Left + 1, Y = foreground.Top + resizedPanel.Top + 1 };
+                CheckHitTarget(corner, pattern.Handle, "resized material intercepted input through the transparent rounded corner");
                 ShowWindow(foreground.Handle, 0);
                 Pump();
                 Check(!IsWindowVisible(material), "native foreground hide left a material ghost");
                 ShowWindow(foreground.Handle, 4);
                 Pump();
                 Check(IsWindowVisible(material), "native foreground show did not restore material");
+                foreground.SetClickThrough(true);
+                PresentForeground(foreground, resizedPanel, 28f);
+                Call(controller, "Update", resizedPanel, 28d, "acrylic", Color.FromArgb(69, 229, 184, 116));
+                Pump();
+                Check(!IsWindow(material) && (IntPtr)Get(controller, "BackdropHandle") == IntPtr.Zero &&
+                    (bool)Get(controller, "RequiresOpaqueFallback") &&
+                    Get(controller, "Status").ToString() == "InputPassthrough",
+                    "switching from desktop to attachment leaked the native material");
+                hit = new NativePoint { X = foreground.Left + 100, Y = foreground.Top + 60 };
+                CheckHitTarget(hit, pattern.Handle, "desktop-to-attachment switch blocked the underlying window");
+                foreground.SetClickThrough(false);
+                PresentForeground(foreground, resizedPanel, 28f);
+                Call(controller, "Update", resizedPanel, 28d, "acrylic", Color.FromArgb(69, 229, 184, 116));
+                Pump();
+                material = (IntPtr)Get(controller, "BackdropHandle");
+                Check((bool)Get(controller, "IsActive") && material != IntPtr.Zero,
+                    "switching back to desktop did not restore the native material");
                 foreground.Dispose();
                 Pump();
                 Check(!IsWindow(material), "material HWND leaked after foreground disposal");
-                Console.WriteLine("PASS native material lifecycle: " + status + "; no activation/input interception, move, geometry, native hide/show and disposal.");
+                Console.WriteLine("PASS desktop native material lifecycle: " + status + "; no activation/input interception, transparent corners, move, geometry, native hide/show and disposal.");
                 Console.WriteLine("INFO API acceptance is not visual proof of blur. Compare the two stripe captures on an interactive Windows desktop.");
             }
             finally { ((IDisposable)controller).Dispose(); }

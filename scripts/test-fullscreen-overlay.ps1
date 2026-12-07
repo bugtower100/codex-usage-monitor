@@ -32,6 +32,8 @@ internal static class FullscreenOverlayRegression
     private static Exception nativeError;
     [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr window, int command);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] private static extern bool IsWindow(IntPtr window);
+    [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr window, out Rect value);
     [DllImport("user32.dll", EntryPoint = "GetWindowLongW")] private static extern int GetWindowLong(IntPtr window, int index);
     [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr window, uint command);
     [DllImport("user32.dll")] private static extern IntPtr GetTopWindow(IntPtr window);
@@ -98,6 +100,29 @@ internal static class FullscreenOverlayRegression
     private static void Field(object target, string name, object value)
     {
         target.GetType().GetField(name, Instance).SetValue(target, value);
+    }
+    private static string NativeState(IntPtr window)
+    {
+        Rect bounds;
+        bool hasBounds = GetWindowRect(window, out bounds);
+        return "hwnd=0x" + window.ToInt64().ToString("X") + " valid=" + IsWindow(window) +
+            " visible=" + IsWindowVisible(window) + " style=0x" + GetWindowLong(window, -16).ToString("X") +
+            " extended=0x" + GetWindowLong(window, -20).ToString("X") +
+            " owner=0x" + GetWindow(window, 4).ToInt64().ToString("X") +
+            " bounds=" + (hasBounds ? bounds.ToString() : "unavailable");
+    }
+    private static string OverlayState(Form overlay)
+    {
+        object visibility = Field(overlay, "fullscreenVisibility");
+        object glass = Field(overlay, "glass");
+        string material = glass == null ? "none" :
+            glass.GetType().GetProperty("Status").GetValue(glass, null) + " / " +
+            NativeState((IntPtr)glass.GetType().GetProperty("BackdropHandle").GetValue(glass, null));
+        return NativeState(overlay.IsHandleCreated ? overlay.Handle : IntPtr.Zero) +
+            " managedVisible=" + overlay.Visible + " mode=" + Field(overlay, "overlayMode") +
+            " suppressed=" + visibility.GetType().GetProperty("Suppressed").GetValue(visibility, null) +
+            " attached=0x" + ((IntPtr)Field(overlay, "attachedWindow")).ToInt64().ToString("X") +
+            " material={" + material + "}";
     }
     private static bool Full(Form overlay)
     {
@@ -331,10 +356,14 @@ internal static class FullscreenOverlayRegression
             fullscreen.Raise();
             Check(Full(overlay), "restored fullscreen fixture did not regain fullscreen state");
             Call(overlay, "EnsureDesktopVisible");
+            string beforeAttachment = OverlayState(overlay);
             Set(settings, "OverlayMode", "attach");
             Call(overlay, "ApplySettings", settings);
+            string afterModeChange = OverlayState(overlay);
             Call(overlay, "AttachTo", normal.Handle);
-            Check(IsWindowVisible(overlay.Handle), "fullscreen state leaked into attachment mode");
+            Check(IsWindowVisible(overlay.Handle), "fullscreen state leaked into attachment mode" +
+                "\nbefore mode change: " + beforeAttachment + "\nafter mode change: " + afterModeChange +
+                "\nafter attachment: " + OverlayState(overlay) + "\nattachment target: " + NativeState(normal.Handle));
             Set(settings, "OverlayMode", "desktop");
             Call(overlay, "ApplySettings", settings);
             Call(overlay, "ShowDesktop");
