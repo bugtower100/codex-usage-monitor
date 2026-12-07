@@ -21,6 +21,7 @@ namespace CodexRateMonitorNative
         private bool loading;
         private bool committed;
         private bool arrangingContent;
+        private bool arrangingFooter;
 
         private readonly OverlayPreviewControl preview;
         private readonly RadioButton bottomPosition;
@@ -388,8 +389,10 @@ namespace CodexRateMonitorNative
             var footer = new Panel();
             footer.Dock = DockStyle.Bottom;
             footer.Height = 66;
+            footer.MinimumSize = new Size(0, 66);
             footer.Padding = new Padding(20, 0, 20, 14);
-            footer.Controls.Add(BuildButtons());
+            var footerButtons = (FlowLayoutPanel)BuildButtons();
+            footer.Controls.Add(footerButtons);
             Controls.Add(footer);
 
             LoadControls();
@@ -402,7 +405,27 @@ namespace CodexRateMonitorNative
             ResumeLayout(true);
             content.ClientSizeChanged += delegate { LayoutContent(content, root); };
             root.LayoutCompleted += delegate { LayoutContent(content, root); };
+            footer.ClientSizeChanged += delegate { LayoutFooter(footer, footerButtons); };
+            footerButtons.Layout += delegate { LayoutFooter(footer, footerButtons); };
+            LayoutFooter(footer, footerButtons);
             LayoutContent(content, root);
+        }
+
+        private void LayoutFooter(Panel footer, FlowLayoutPanel buttons)
+        {
+            if (arrangingFooter) return;
+            arrangingFooter = true;
+            try
+            {
+                // Measure at the fitted client width, not the previous docked
+                // button width. Large fonts can require two or three rows.
+                int width = Math.Max(1, footer.ClientSize.Width - footer.Padding.Horizontal);
+                Size preferred = buttons.GetPreferredSize(new Size(width, 0));
+                int height = Math.Max(footer.MinimumSize.Height,
+                    preferred.Height + footer.Padding.Vertical);
+                if (footer.Height != height) footer.Height = height;
+            }
+            finally { arrangingFooter = false; }
         }
 
         private void LayoutContent(Panel content, TableLayoutPanel root)
@@ -459,10 +482,16 @@ namespace CodexRateMonitorNative
             MaximumSize = Size.Empty;
             int preferredWidth = (int)Math.Round(820d * LayoutDpi / 96d);
             Width = Math.Min(preferredWidth + Width - ClientSize.Width, available.Width);
+            // Width changes can precede the dock pass. Reflow the action row
+            // before using its height to fit the whole dialog.
+            PerformLayout();
+            LayoutFooter(footer, (FlowLayoutPanel)footer.Controls[0]);
             LayoutContent(content, root);
             int preferredHeight = root.Height + footer.Height + Height - ClientSize.Height;
             MaximumSize = available.Size;
             Size = new Size(Width, Math.Min(preferredHeight, available.Height));
+            PerformLayout();
+            LayoutFooter(footer, (FlowLayoutPanel)footer.Controls[0]);
             Location = new Point(
                 available.Left + (available.Width - Width) / 2,
                 available.Top + (available.Height - Height) / 2);
@@ -883,7 +912,7 @@ namespace CodexRateMonitorNative
             var panel = new SettingsFlowPanel();
             panel.Dock = DockStyle.Fill;
             panel.FlowDirection = FlowDirection.RightToLeft;
-            panel.WrapContents = false;
+            panel.WrapContents = true;
 
             var save = new Button();
             save.Text = I18n.T("SaveClose");
