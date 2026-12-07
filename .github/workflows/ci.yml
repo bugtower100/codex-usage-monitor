@@ -29,9 +29,25 @@ jobs:
           ./scripts/test-auth-recovery-regression.ps1
           ./scripts/test-scale-migration.ps1
           ./scripts/test-usage-panels.ps1
+          ./scripts/test-customization.ps1 -CaptureDirectory .build/customization-previews
           ./scripts/test-window-attachment.ps1
           ./scripts/test-fullscreen-overlay.ps1
           ./scripts/test-overlay-dpi.ps1
+
+      - name: Verify Chinese settings, customization controls and DPI layout
+        shell: pwsh
+        run: ./scripts/test-settings-layout.ps1 -CaptureDirectory .build/settings-previews
+
+      - name: Upload customization and settings previews
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: CodexRateMonitor-customization-previews
+          path: |
+            .build/customization-previews/
+            .build/settings-previews/
+          if-no-files-found: warn
+          retention-days: 7
 
       - name: Upload build artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

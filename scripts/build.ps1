@@ -78,6 +78,10 @@ $sources = @(
     (Join-Path $repoRoot 'src\AppearanceSettingsForm.cs'),
     (Join-Path $repoRoot 'src\DpiAwareDialog.cs'),
     (Join-Path $repoRoot 'src\OverlayRenderer.cs'),
+    (Join-Path $repoRoot 'src\CustomizationSettings.cs'),
+    (Join-Path $repoRoot 'src\ThemeCss.cs'),
+    (Join-Path $repoRoot 'src\OverlayLayout.cs'),
+    (Join-Path $repoRoot 'src\MascotImageCache.cs'),
     (Join-Path $repoRoot 'src\UsageRefreshScheduler.cs'),
     (Join-Path $repoRoot 'src\DiagnosticLog.cs'),
     (Join-Path $repoRoot 'src\Localization.cs'),
@@ -119,6 +123,7 @@ Copy-Item -LiteralPath (Join-Path $repoRoot 'LICENSE') -Destination (Join-Path $
 Copy-Item -LiteralPath (Join-Path $repoRoot 'SECURITY.md') -Destination (Join-Path $outputPath 'SECURITY.md')
 New-Item -ItemType Directory -Path (Join-Path $outputPath 'docs') -Force | Out-Null
 Copy-Item -LiteralPath (Join-Path $repoRoot 'docs\usage-refresh.md') -Destination (Join-Path $outputPath 'docs\usage-refresh.md')
+Copy-Item -LiteralPath (Join-Path $repoRoot 'docs\customization.zh-CN.md') -Destination (Join-Path $outputPath 'docs\customization.zh-CN.md')
 Copy-Item -LiteralPath (Join-Path $repoRoot 'docs\issue-6-dpi-regression.md') -Destination (Join-Path $outputPath 'docs\issue-6-dpi-regression.md')
 foreach ($screenshot in @(
     'appearance-settings-reset-credits-zh-cn.png',

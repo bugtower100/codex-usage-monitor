@@ -1,0 +1,31 @@
+/* Import this file from Appearance > Import CSS theme. Supported :root variables only. */
+:root {
+  --background: #1E293B;
+  --card-background: #273449;
+  --border: #64748B;
+  --text: #F1F5F9;
+  --muted-text: #CBD5E1;
+  --track: #45546B;
+  --primary: #60A5FA;
+  --secondary: #B69AF7;
+  --warning: #F2B84B;
+  --danger: #EF4444;
+  --weekly-countdown-color: #F2B84B;
+  --credits-countdown-color: #FCA5A5;
+  --font-size: 15px;
+  --reset-font-size: 11px;
+  --font-family: "Microsoft JhengHei UI";
+  --corner-radius: 8px;
+  --opacity: 1;
+  --scale: 1.13;
+  --stacked-card-width: 280px;
+  --usage-row-height: 36px;
+  --credits-row-height: 36px;
+  --row-gap: 6px;
+  --weekly-warning-hours: 8;
+  --credits-warning-hours: 24;
+  --mascot-height: 100px;
+  --mascot-max-width: 260px;
+  --mascot-gap: 0px;
+  --mascot-alignment: center;
+}

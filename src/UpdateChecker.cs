@@ -37,9 +37,9 @@ namespace CodexRateMonitorNative
     internal sealed class UpdateChecker : IDisposable
     {
         private const string LatestReleaseApi =
-            "https://api.github.com/repos/D1NOOO/codex-usage-monitor/releases/latest";
+            "https://api.github.com/repos/bugtower100/codex-usage-monitor/releases/latest";
         private const string LatestReleasePage =
-            "https://github.com/D1NOOO/codex-usage-monitor/releases/latest";
+            "https://github.com/bugtower100/codex-usage-monitor/releases/latest";
         private static readonly TimeSpan BackgroundInterval = TimeSpan.FromHours(6);
 
         private readonly string currentVersion;
@@ -202,13 +202,13 @@ namespace CodexRateMonitorNative
                     throw new InvalidDataException("Invalid release version.");
 
                 string packageName = "CodexRateMonitor-" + latestVersion + "-windows-x64.zip";
-                string downloadRoot = "https://github.com/D1NOOO/codex-usage-monitor/releases/download/" +
+                string downloadRoot = "https://github.com/bugtower100/codex-usage-monitor/releases/download/" +
                     Uri.EscapeDataString(tag) + "/";
                 string notes = string.Empty;
                 try
                 {
                     notes = DownloadText(
-                        "https://raw.githubusercontent.com/D1NOOO/codex-usage-monitor/" +
+                        "https://raw.githubusercontent.com/bugtower100/codex-usage-monitor/" +
                         Uri.EscapeDataString(tag) + "/.github/release-notes/" +
                         Uri.EscapeDataString(tag) + ".md",
                         15000);
