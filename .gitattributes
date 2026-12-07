@@ -5,6 +5,7 @@
 *.yaml text eol=lf
 *.md text eol=lf
 *.json text eol=lf
+assets/fonts/*.txt text eol=lf
 *.ico binary
 *.png binary
 *.exe binary

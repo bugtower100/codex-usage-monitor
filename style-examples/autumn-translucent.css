@@ -2,6 +2,9 @@
    Light parchment autumn · clear translucency. Static gradients and fine edges only.
    Requires component-theme support; import from appearance settings. */
 :root {
+  --heading-font-family: inherit;
+  --heading-font-weight: 700;
+  --ornament: none;
   --backdrop: none;
   --backdrop-tint: #F5D89A30;
   --background: #F7E6C9B0;

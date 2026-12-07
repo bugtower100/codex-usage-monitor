@@ -4,7 +4,7 @@
 
 # Codex Rate Monitor for Windows
 
-> **Customization fork**: warm autumn native glass, a compact task drawer in the overlay, per-task and weekly/monthly token totals, and optional completion notifications, plus independent reset-credit row height, deadline text colors (8 hours for weekly quota / 24 hours for credits), a local mascot image above the overlay, and import/export of a documented subset of CSS theme variables. See the [customization guide and development builds (Chinese)](docs/customization.zh-CN.md). Based on [D1NOOO/codex-usage-monitor](https://github.com/D1NOOO/codex-usage-monitor) v0.3.3, with the original MIT license retained.
+> **Customization fork**: a translucent Art Nouveau default theme, a compact task drawer in the overlay, per-task and weekly/monthly token totals, and optional completion notifications, plus independent reset-credit row height, deadline text colors (8 hours for weekly quota / 24 hours for credits), a local mascot image above the overlay, and import/export of a documented subset of CSS theme variables. See the [customization guide and development builds (Chinese)](docs/customization.zh-CN.md). Based on [D1NOOO/codex-usage-monitor](https://github.com/D1NOOO/codex-usage-monitor) v0.3.3, with the original MIT license retained.
 
 [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · **English**
 

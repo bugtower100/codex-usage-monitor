@@ -109,6 +109,29 @@ namespace CodexRateMonitorNative
                 Set = (s, value) => s.Style.FontFamily = (string)value,
                 Format = s => QuoteFontFamily(s.Style.FontFamily)
             });
+            values.Add(new Variable
+            {
+                Name = "--heading-font-family",
+                Parse = value => string.Equals(value, "inherit", StringComparison.OrdinalIgnoreCase) ? "" : ParseFontFamily(value),
+                Set = (s, value) => s.Style.HeadingFontFamily = (string)value,
+                Format = s => string.IsNullOrWhiteSpace(s.Style.HeadingFontFamily) ||
+                    string.Equals(s.Style.HeadingFontFamily, "inherit", StringComparison.OrdinalIgnoreCase)
+                    ? "inherit" : QuoteFontFamily(s.Style.HeadingFontFamily)
+            });
+            values.Add(new Variable
+            {
+                Name = "--heading-font-weight",
+                Parse = value => ParseHeadingFontWeight(value),
+                Set = (s, value) => s.Style.HeadingFontWeight = (int)value,
+                Format = s => s.Style.HeadingFontWeight == 400 ? "400" : "700"
+            });
+            values.Add(new Variable
+            {
+                Name = "--ornament",
+                Parse = value => ParseOrnament(value),
+                Set = (s, value) => s.Style.Ornament = (string)value,
+                Format = s => string.Equals(s.Style.Ornament, "botanical", StringComparison.OrdinalIgnoreCase) ? "botanical" : "none"
+            });
             AddNumber(values, "--corner-radius", s => s.Style.CornerRadius, (s, v) => s.Style.CornerRadius = v, 0, 20, true);
             AddNumber(values, "--opacity", s => s.Style.Opacity, (s, v) => s.Style.Opacity = v, 0.5, 1, false);
             AddNumber(values, "--scale", s => s.Style.Scale, (s, v) =>
@@ -194,6 +217,20 @@ namespace CodexRateMonitorNative
             if (string.Equals(value, "none", StringComparison.OrdinalIgnoreCase)) return "none";
             if (string.Equals(value, "acrylic", StringComparison.OrdinalIgnoreCase)) return "acrylic";
             throw Error("--backdrop：只支持 none 或 acrylic / Use none or acrylic.");
+        }
+
+        private static int ParseHeadingFontWeight(string value)
+        {
+            if (value == "400" || string.Equals(value, "normal", StringComparison.OrdinalIgnoreCase)) return 400;
+            if (value == "700" || string.Equals(value, "bold", StringComparison.OrdinalIgnoreCase)) return 700;
+            throw Error("--heading-font-weight：只支持 normal、bold、400 或 700 / Use normal, bold, 400, or 700.");
+        }
+
+        private static string ParseOrnament(string value)
+        {
+            if (string.Equals(value, "none", StringComparison.OrdinalIgnoreCase)) return "none";
+            if (string.Equals(value, "botanical", StringComparison.OrdinalIgnoreCase)) return "botanical";
+            throw Error("--ornament：只支持 none 或 botanical / Use none or botanical.");
         }
 
         private static double ParseNumber(string name, string value, double minimum, double maximum, bool pixels)

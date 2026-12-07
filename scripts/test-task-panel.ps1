@@ -92,6 +92,26 @@ internal static class TaskDrawerRegression
         throw new MissingMethodException(name);
     }
 
+    private static MethodInfo TogglePaintMethod(int parameterCount)
+    {
+        foreach (MethodInfo method in toggleType.GetMethods(Static))
+            if (method.Name == "Paint" && method.GetParameters().Length == parameterCount) return method;
+        throw new MissingMethodException("TaskToggleRenderer.Paint");
+    }
+
+    private static object NoticeKind(string name)
+    { return Enum.Parse(assembly.GetType("CodexRateMonitorNative.TaskNoticeKind", true), name); }
+
+    private static object NoticeSample(string language, string kind)
+    {
+        object view = Sample(language);
+        Set(view, "NoticeKind", NoticeKind(kind));
+        Set(view, "NoticeTitle", T(kind == "Attention" ? "TaskNoticeInput" : "TaskNotificationCompleted", language));
+        Set(view, "NoticeDetail", T("TaskNoticeReturnVsCode", language) + ": " +
+            (language == "en" ? "Choose the preferred output format" : "请选择导出格式与保存位置"));
+        return view;
+    }
+
     private static int Height(object view, bool expanded = false)
     {
         return (int)DrawerMethod("GetLogicalHeight", 2).Invoke(null, new object[] { view, expanded });
@@ -117,6 +137,17 @@ internal static class TaskDrawerRegression
         return true;
     }
 
+    private static int ChangedPixels(Bitmap left, Bitmap right, Rectangle area)
+    {
+        int changed = 0;
+        area = Rectangle.Intersect(area, new Rectangle(Point.Empty, left.Size));
+        area = Rectangle.Intersect(area, new Rectangle(Point.Empty, right.Size));
+        for (int y = area.Top; y < area.Bottom; y++)
+            for (int x = area.Left; x < area.Right; x++)
+                if (left.GetPixel(x, y) != right.GetPixel(x, y)) changed++;
+        return changed;
+    }
+
     private static Bitmap Render(object settings, object view, int width, float scale, bool expanded = false)
     {
         var bitmap = new Bitmap((int)Math.Ceiling(width * scale), (int)Math.Ceiling(Height(view, expanded) * scale), PixelFormat.Format32bppPArgb);
@@ -128,8 +159,78 @@ internal static class TaskDrawerRegression
         return bitmap;
     }
 
+    private static void VerifyProjectGroups()
+    {
+        object settings = New("MonitorSettings"), grouped = Sample("zh-CN"), original = Sample("zh-CN");
+        IList recent = (IList)Get(grouped, "Recent");
+        string[] projects = { "OC", "环境评估", "OC", "环境评估", "OC" };
+        for (int i = 0; i < recent.Count; i++)
+        {
+            Set(recent[i], "Project", projects[i]);
+            Set(recent[i], "ProjectKey", i % 2 == 0 ? "windows:C:/WORK/OC" : "windows:C:/WORK/ENVIRONMENT");
+        }
+        IList groups = (IList)DrawerMethod("GroupRecent", 1).Invoke(null, new object[] { grouped });
+        Check(groups.Count == 2 && (string)Get(groups[0], "Project") == "OC" &&
+            (string)Get(groups[1], "Project") == "环境评估", "groups did not follow each project's newest task");
+        IList first = (IList)Get(groups[0], "Rows"), second = (IList)Get(groups[1], "Rows");
+        Check(first.Count == 3 && second.Count == 2 && ReferenceEquals(first[0], recent[0]) &&
+            ReferenceEquals(first[1], recent[2]) && ReferenceEquals(first[2], recent[4]) &&
+            ReferenceEquals(second[0], recent[1]) && ReferenceEquals(second[1], recent[3]),
+            "grouping lost tasks, combined tokens, or reordered conversations within a project");
+        Check((string)Get(first[1], "Tokens") == "6,231" && (string)Get(first[2], "Tokens") == "3,950",
+            "grouping replaced individual token values with project totals");
+        Check(Height(grouped) < Height(original), "duplicate project headings still occupy layout space");
+        float heightSaved = Height(original) - Height(grouped);
+        RectangleF originalToggle = StatisticsBounds(original, new RectangleF(0, 0, 280, 600), 0);
+        RectangleF groupedToggle = StatisticsBounds(grouped, new RectangleF(0, 0, 280, 600), 0);
+        Check(originalToggle.Top - groupedToggle.Top == heightSaved,
+            "grouped height and the statistics click target diverged");
+        RectangleF scrolledToggle = StatisticsBounds(grouped, new RectangleF(0, 0, 280, 100), groupedToggle.Top - 50);
+        Check(scrolledToggle.Top == 50 && scrolledToggle.Height == groupedToggle.Height,
+            "project grouping broke the scrolled statistics target");
+        using (Bitmap five = Render(settings, grouped, 280, 1, true))
+        {
+            object sixth = New("TaskDrawerRow");
+            Set(sixth, "Project", "OC"); Set(sixth, "ProjectKey", "windows:C:/WORK/OC");
+            Set(sixth, "Title", "Sixth task must stay hidden"); Set(sixth, "Tokens", "999,999");
+            recent.Add(sixth); recent.Insert(0, null);
+            using (Bitmap capped = Render(settings, grouped, 280, 1, true))
+                Check(SamePixels(five, capped), "grouping allowed a sixth task or counted a null record as a task");
+            recent.RemoveAt(0); recent.RemoveAt(recent.Count - 1);
+            Set(recent[4], "Tokens", "987,654");
+            using (Bitmap revised = Render(settings, grouped, 280, 1, true))
+                Check(!SamePixels(five, revised), "the final conversation's own token value was not painted");
+        }
+        foreach (float scale in new[] { 1f, 1.25f, 1.5f, 2f })
+        using (Bitmap narrow = Render(settings, grouped, 180, scale, true))
+            Check(narrow.Height == (int)Math.Ceiling(Height(grouped, true) * scale),
+                "project grouping did not keep its measured extent at a different DPI");
+        object identities = New("TaskDrawerView");
+        IList identityRows = (IList)Get(identities, "Recent");
+        foreach (string path in new[] { "windows:C:/WORK/OC", "windows:D:/WORK/OC", "", "windows:C:/WORK/OC" })
+        {
+            object row = New("TaskDrawerRow"); Set(row, "Project", "OC"); Set(row, "ProjectKey", path);
+            Set(row, "Title", "Same conversation title"); Set(row, "Tokens", "12"); identityRows.Add(row);
+        }
+        groups = (IList)DrawerMethod("GroupRecent", 1).Invoke(null, new object[] { identities });
+        Check(groups.Count == 3 && ((IList)Get(groups[0], "Rows")).Count == 2,
+            "equal basenames from different paths or missing paths were incorrectly merged");
+        Set(identityRows[0], "Project", "");
+        groups = (IList)DrawerMethod("GroupRecent", 1).Invoke(null, new object[] { identities });
+        Check((string)Get(groups[0], "Project") == "OC", "a newer row with missing project metadata hid a known group heading");
+        Set(identityRows[0], "Project", "OC");
+        Set(identityRows[0], "ProjectKey", ""); Set(identityRows[1], "ProjectKey", ""); Set(identityRows[3], "ProjectKey", "");
+        groups = (IList)DrawerMethod("GroupRecent", 1).Invoke(null, new object[] { identities });
+        Check(groups.Count == 1 && ((IList)Get(groups[0], "Rows")).Count == 4,
+            "legacy project-only views did not group or equal task titles were deduplicated");
+        foreach (object row in identityRows) Set(row, "Project", "");
+        groups = (IList)DrawerMethod("GroupRecent", 1).Invoke(null, new object[] { identities });
+        Check(groups.Count == 4, "unknown projects were manufactured into one common project");
+    }
+
     private static void VerifyRenderer(string captures)
     {
+        VerifyProjectGroups();
         Check(!typeof(Control).IsAssignableFrom(drawerType), "drawer renderer became a control");
         Check(assembly.GetType("CodexRateMonitorNative.TaskPanelForm", false) == null,
             "old independent task form is still part of the application");
@@ -137,7 +238,7 @@ internal static class TaskDrawerRegression
         {
             object settings = New("MonitorSettings"); Set(settings, "Language", language);
             object sample = Sample(language);
-            Check(Height(sample) <= 360 && Height(sample, true) <= 480,
+            Check(Height(sample) <= 360 && Height(sample, true) <= 484,
                 "five project/conversation rows exceeded the bounded height budget");
             Check((int)DrawerMethod("GetLogicalHeight", 1).Invoke(null, new object[] { sample }) == Height(sample),
                 "default drawer layout expanded statistics");
@@ -213,12 +314,47 @@ internal static class TaskDrawerRegression
             using (Bitmap opened = Render(settings, sample, 280, 1, true))
             using (Bitmap changedTitle = Render(settings, changedMaximum, 280, 1, true))
                 Check(!SamePixels(opened, changedTitle), "maximum conversation title was not rendered");
+            object shortMaximum = Sample(language), longMaximum = Sample(language);
+            Set(shortMaximum, "MaxTaskTitle", "A");
+            Set(longMaximum, "MaxTaskTitle", "A long conversation name about the project, permissions, task progress and reporting");
+            RectangleF maximumToggle = StatisticsBounds(longMaximum,
+                new RectangleF(0, 0, 180, Height(longMaximum, true)), 0);
+            using (Bitmap singleLine = Render(settings, shortMaximum, 180, 2, true))
+            using (Bitmap twoLines = Render(settings, longMaximum, 180, 2, true))
+                Check(ChangedPixels(singleLine, twoLines,
+                    new Rectangle(16, (int)((maximumToggle.Bottom + 78 + 19) * 2), 328, 26)) > 5,
+                    "long maximum conversation did not occupy its second line");
             object noProjects = Sample(language);
             Set(noProjects, "CurrentProject", null);
             foreach (object row in (IList)Get(noProjects, "Recent")) Set(row, "Project", null);
             Check(Height(noProjects) < Height(sample), "missing projects left blank heading rows");
             using (Bitmap plain = Render(settings, noProjects, 180, 1, true))
                 Check(plain.Width == 180, "missing project metadata failed to render");
+            foreach (string kind in new[] { "Attention", "Completed" })
+            {
+                object notice = NoticeSample(language, kind);
+                Check(Height(notice) == Height(sample) + 40 && Height(notice, true) <= 524,
+                    "inline notice did not reserve exactly its bounded two-line space");
+                RectangleF shifted = StatisticsBounds(notice,
+                    new RectangleF(8, 10, 280, Height(notice, true)), 0);
+                Check(shifted.Y == statistics.Y + 40, "notice detail moved the statistics drawing without its click target");
+                using (Bitmap renderedNotice = Render(settings, notice, 180, 2, true))
+                {
+                    Check(renderedNotice.Height == Height(notice, true) * 2, "notice render height does not match its layout");
+                    if (!string.IsNullOrEmpty(captures))
+                        renderedNotice.Save(Path.Combine(captures, "drawer-" + language + "-" + kind.ToLowerInvariant() + ".png"));
+                }
+                object shortNotice = NoticeSample(language, kind);
+                Set(shortNotice, "NoticeDetail", "A");
+                using (Bitmap singleLine = Render(settings, shortNotice, 180, 2))
+                using (Bitmap twoLines = Render(settings, notice, 180, 2))
+                    Check(ChangedPixels(singleLine, twoLines, new Rectangle(16, 180, 328, 26)) > 5,
+                        "inline notice detail did not use its second line");
+                Set(notice, "NoticeDetail", "");
+                Check(Height(notice) == Height(sample), "an empty notice reserved blank vertical space");
+                Set(notice, "NoticeKind", NoticeKind("None")); Set(notice, "NoticeDetail", "outdated hidden details");
+                Check(Height(notice) == Height(sample), "inactive notice details expanded the current card");
+            }
             object unavailable = Sample(language), zero = Sample(language);
             Set(unavailable, "CurrentTokens", null); Set(zero, "CurrentTokens", "0");
             using (Bitmap missing = Render(settings, unavailable, 180, 1))
@@ -258,7 +394,7 @@ internal static class TaskDrawerRegression
             using (Graphics graphics = Graphics.FromImage(painted))
             {
                 Rectangle footer = Footer(settings, dpi, false);
-                toggleType.GetMethod("Paint", Static).Invoke(null,
+                TogglePaintMethod(7).Invoke(null,
                     new object[] { graphics, settings, null, null, dpi, summary, false });
                 bool contained = true; int changed = 0;
                 for (int y = 0; y < painted.Height; y++)
@@ -287,6 +423,40 @@ internal static class TaskDrawerRegression
                         graphics.MeasureString(fitted, font, int.MaxValue, format).Width <= available,
                         "very long footer values were cut instead of fitting or safely shortening");
                 }
+            }
+        }
+    }
+
+    private static void VerifyNoticeFooter()
+    {
+        Type renderer = assembly.GetType("CodexRateMonitorNative.OverlayRenderer", true);
+        foreach (string language in new[] { "zh-CN", "zh-TW", "en" })
+        foreach (int width in new[] { 180, 280 })
+        foreach (string kind in new[] { "Attention", "Completed" })
+        {
+            object settings = New("MonitorSettings");
+            Set(settings, "Language", language); Set(settings, "OverlayMode", "desktop");
+            Set(settings, "DisplayLines", "2"); Set(Get(settings, "Layout"), "StackedCardWidth", (double)width);
+            string noticeTitle = T(kind == "Attention" ? "TaskNoticeInput" : "TaskNotificationCompleted", language);
+            using (Bitmap baseline = (Bitmap)renderer.GetMethod("CreateBitmap", Static).Invoke(null,
+                new object[] { settings, null, null, "sample", 192 }))
+            using (Bitmap normal = (Bitmap)baseline.Clone())
+            using (Bitmap notice = (Bitmap)baseline.Clone())
+            {
+                using (Graphics graphics = Graphics.FromImage(normal))
+                    TogglePaintMethod(7).Invoke(null, new object[] { graphics, settings, null, null, 192, noticeTitle, false });
+                using (Graphics graphics = Graphics.FromImage(notice))
+                    TogglePaintMethod(8).Invoke(null, new object[] { graphics, settings, null, null, 192, noticeTitle, false, NoticeKind(kind) });
+                Rectangle footer = Footer(settings, 192, false);
+                int changed = 0; bool contained = true;
+                for (int y = 0; y < notice.Height; y++)
+                for (int x = 0; x < notice.Width; x++)
+                {
+                    if (notice.GetPixel(x, y) == normal.GetPixel(x, y)) continue;
+                    changed++; contained &= footer.Contains(x, y);
+                }
+                Check(changed > 50 && contained, "notice was invisible or painted outside its fixed footer");
+                Check(notice.Size == normal.Size, "semantic footer notification changed the window size");
             }
         }
     }
@@ -436,6 +606,17 @@ internal static class TaskDrawerRegression
             Mouse(overlay, "OnMouseDown", Center(statisticsButton));
             Mouse(overlay, "OnMouseUp", new Point(statisticsButton.Left, statisticsButton.Top - 10));
             Check(!(bool)Get(overlay, "TaskStatisticsExpanded"), "releasing outside statistics activated the control");
+            using (var observer = new VisibilityObserver(handle))
+            {
+                Call(overlay, "SetTaskDrawerView", NoticeSample("zh-CN", "Attention"));
+                long noticePresentations = (long)Field(overlay, "surfacePresentations");
+                for (int index = 0; index < 12; index++) Call(overlay, "SetTaskDrawerView", NoticeSample("zh-CN", "Attention"));
+                Check((long)Field(overlay, "surfacePresentations") == noticePresentations,
+                    "unchanged attention notice repainted the window");
+                Check(overlay.Handle == handle && observer.Hides == 0,
+                    "showing an inline attention notice replaced or hid the window");
+                Call(overlay, "SetTaskDrawerView", Sample("zh-CN"));
+            }
             long presentations = (long)Field(overlay, "surfacePresentations");
             for (int index = 0; index < 12; index++) Call(overlay, "SetTaskDrawerView", Sample("zh-CN"));
             Check((long)Field(overlay, "surfacePresentations") == presentations, "identical task content repainted the layered surface");
@@ -520,8 +701,8 @@ internal static class TaskDrawerRegression
             toggleType = assembly.GetType("CodexRateMonitorNative.TaskToggleRenderer", true);
             string captures = args.Length > 1 ? args[1] : "";
             if (!string.IsNullOrEmpty(captures)) Directory.CreateDirectory(captures);
-            VerifyRenderer(captures); VerifyFooter(); VerifyOverlay(captures);
-            Console.WriteLine("PASS " + assertions + " task drawer assertions: one HWND, 24 drawer cycles, 16 statistics cycles, project hierarchy, max conversation, no transient hide, content deduplication, input, hide/restore, clipping, scrolling and DPI.");
+            VerifyRenderer(captures); VerifyFooter(); VerifyNoticeFooter(); VerifyOverlay(captures);
+            Console.WriteLine("PASS " + assertions + " task drawer assertions: one HWND, 24 drawer cycles, 16 statistics cycles, project hierarchy, max conversation, inline notices, no transient hide, content deduplication, input, hide/restore, clipping, scrolling and DPI.");
             return 0;
         }
         catch (Exception error) { Console.Error.WriteLine(error); return 1; }

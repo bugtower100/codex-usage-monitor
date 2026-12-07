@@ -194,6 +194,9 @@ namespace CodexRateMonitorNative
             var menu = new ContextMenuStrip();
             menu.Items.Add(I18n.T("AppearanceMenu"), null, delegate { ShowAppearanceSettings(); });
             menu.Items.Add(I18n.T("TasksMenu"), null, delegate { ShowTaskPanel(false); });
+            var liveStatusItem = new ToolStripMenuItem();
+            liveStatusItem.Click += delegate { OpenLiveStatusGuide(); };
+            menu.Items.Add(liveStatusItem);
             var visibilityItem = new ToolStripMenuItem(I18n.T("OverlayHide"));
             visibilityItem.Click += delegate
             {
@@ -203,6 +206,9 @@ namespace CodexRateMonitorNative
             menu.Opening += delegate
             {
                 visibilityItem.Text = I18n.T(overlay.UserHidden ? "OverlayShow" : "OverlayHide");
+                liveStatusItem.Text = I18n.T(taskSnapshot != null && taskSnapshot.LiveStatusConnected
+                    ? taskSnapshot.LiveStatusIncomplete ? "TaskLiveStatusPartial" : "TaskLiveStatusConnected"
+                    : "TaskLiveStatusDisconnected");
             };
             menu.Items.Add(visibilityItem);
             menu.Items.Add(I18n.T("RefreshNow"), null, delegate { RefreshNow(); });
@@ -227,6 +233,23 @@ namespace CodexRateMonitorNative
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(I18n.T("Exit"), null, delegate { ExitMonitor(); });
             return menu;
+        }
+
+        private void OpenLiveStatusGuide()
+        {
+            try
+            {
+                string path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "docs", "real-time-status.zh-CN.md");
+                if (!File.Exists(path)) throw new FileNotFoundException();
+                Process.Start(new ProcessStartInfo("notepad.exe", "\"" + path + "\"") { UseShellExecute = false });
+            }
+            catch (Exception error)
+            {
+                if (!(error is IOException) && !(error is System.ComponentModel.Win32Exception) &&
+                    !(error is UnauthorizedAccessException) && !(error is InvalidOperationException)) throw;
+                MessageBox.Show(I18n.T("TaskLiveStatusGuideUnavailable"), I18n.T("AppTitle"),
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
         }
 
         private void RefreshTrayLanguage()
@@ -3252,8 +3275,11 @@ namespace CodexRateMonitorNative
             DiagnosticsEnabled = false;
             DiagnosticRetentionDays = 7;
             Style = new StyleSettings();
+            Style.ApplyDefaultTheme();
             Layout = new OverlayLayoutSettings();
             Countdown = new CountdownSettings();
+            Countdown.WeeklyColor = "#76380E";
+            Countdown.CreditsColor = "#64201E";
             Mascot = new MascotSettings();
             Tasks = new TaskMonitorSettings();
             OverlayMode = "desktop";
@@ -3408,6 +3434,9 @@ namespace CodexRateMonitorNative
         public double FontSize { get; set; }
         public double ResetFontSize { get; set; }
         public string FontFamily { get; set; }
+        public string HeadingFontFamily { get; set; }
+        public int HeadingFontWeight { get; set; }
+        public string Ornament { get; set; }
         public string Background { get; set; }
         public string CardBackground { get; set; }
         public string Border { get; set; }
@@ -3440,18 +3469,21 @@ namespace CodexRateMonitorNative
             FontSize = 14;
             ResetFontSize = 13;
             FontFamily = "Microsoft JhengHei UI";
-            Background = "#F7E6C9B0";
-            CardBackground = "#FFF1D870";
-            Border = "#C7A06470";
-            Text = "#30291F";
-            MutedText = "#3C3327";
-            Track = "#9A794329";
-            Primary = "#7A5833";
-            Secondary = "#65704A";
-            Warning = "#8B410B";
-            Danger = "#A13E34";
+            HeadingFontFamily = "";
+            HeadingFontWeight = 700;
+            Ornament = "none";
+            Background = "#F5F2E8C0";
+            CardBackground = "#FFFFFF42";
+            Border = "#A58C5272";
+            Text = "#283E31";
+            MutedText = "#4C5C4F";
+            Track = "#78876B26";
+            Primary = "#52734B";
+            Secondary = "#71865E";
+            Warning = "#8A3F12";
+            Danger = "#9A3E38";
             Backdrop = "none";
-            BackdropTint = "#F5D89A30";
+            BackdropTint = "#E8EED630";
             ResetSurfaceColors();
         }
 
@@ -3470,18 +3502,21 @@ namespace CodexRateMonitorNative
             ResetFontSize = Math.Max(9, Math.Min(18, ResetFontSize));
             if (string.IsNullOrWhiteSpace(FontFamily))
                 FontFamily = "Microsoft JhengHei UI";
-            Background = ColorTools.Normalize(Background, "#F7E6C9B0");
-            CardBackground = ColorTools.Normalize(CardBackground, "#FFF1D870");
-            Border = ColorTools.Normalize(Border, "#C7A06470");
-            Text = ColorTools.Normalize(Text, "#30291F");
-            MutedText = ColorTools.Normalize(MutedText, "#3C3327");
-            Track = ColorTools.Normalize(Track, "#9A794329");
-            Primary = ColorTools.Normalize(Primary, "#7A5833");
-            Secondary = ColorTools.Normalize(Secondary, "#65704A");
-            Warning = ColorTools.Normalize(Warning, "#8B410B");
-            Danger = ColorTools.Normalize(Danger, "#A13E34");
+            HeadingFontFamily = NormalizeHeadingFontFamily(HeadingFontFamily);
+            HeadingFontWeight = HeadingFontWeight == 400 ? 400 : 700;
+            Ornament = string.Equals(Ornament, "botanical", StringComparison.OrdinalIgnoreCase) ? "botanical" : "none";
+            Background = ColorTools.Normalize(Background, "#F5F2E8C0");
+            CardBackground = ColorTools.Normalize(CardBackground, "#FFFFFF42");
+            Border = ColorTools.Normalize(Border, "#A58C5272");
+            Text = ColorTools.Normalize(Text, "#283E31");
+            MutedText = ColorTools.Normalize(MutedText, "#4C5C4F");
+            Track = ColorTools.Normalize(Track, "#78876B26");
+            Primary = ColorTools.Normalize(Primary, "#52734B");
+            Secondary = ColorTools.Normalize(Secondary, "#71865E");
+            Warning = ColorTools.Normalize(Warning, "#8A3F12");
+            Danger = ColorTools.Normalize(Danger, "#9A3E38");
             Backdrop = string.Equals(Backdrop, "acrylic", StringComparison.OrdinalIgnoreCase) ? "acrylic" : "none";
-            BackdropTint = CustomizationValues.NormalizeColor(BackdropTint, "#F5D89A30");
+            BackdropTint = CustomizationValues.NormalizeColor(BackdropTint, "#E8EED630");
             BackgroundEnd = NormalizeSurfaceColor(BackgroundEnd);
             CardBackgroundEnd = NormalizeSurfaceColor(CardBackgroundEnd);
             TaskCardBackground = NormalizeSurfaceColor(TaskCardBackground);
@@ -3490,6 +3525,49 @@ namespace CodexRateMonitorNative
             TaskTokenText = NormalizeSurfaceColor(TaskTokenText);
             Divider = NormalizeSurfaceColor(Divider);
             SurfaceHighlight = NormalizeSurfaceColor(SurfaceHighlight);
+        }
+
+        // Explicit opt-in keeps older custom JSON styles undecorated. Fresh
+        // settings and the named default preset share exactly this palette.
+        internal void ApplyDefaultTheme()
+        {
+            Backdrop = "none";
+            Opacity = 1;
+            CornerRadius = 14;
+            FontSize = 15;
+            ResetFontSize = 11;
+            FontFamily = "Microsoft JhengHei UI";
+            HeadingFontFamily = BundledHeadingFont.FamilyName;
+            HeadingFontWeight = 400;
+            Ornament = "botanical";
+            Background = "#F5F2E8C0";
+            BackgroundEnd = "#EAF0E3B8";
+            CardBackground = "#FFFFFF42";
+            CardBackgroundEnd = "#FFFDF328";
+            TaskCardBackground = "#FFFDF35C";
+            TaskRowBackground = "#58704A10";
+            StatisticsBackground = "#FFFFFF48";
+            TaskTokenText = "#294531";
+            Border = "#A58C5272";
+            Text = "#283E31";
+            MutedText = "#4C5C4F";
+            Track = "#78876B26";
+            Primary = "#52734B";
+            Secondary = "#496640";
+            Warning = "#8A3F12";
+            Danger = "#9A3E38";
+            Divider = "#85936A36";
+            SurfaceHighlight = "#FFFFFF80";
+            BackdropTint = "#E8EED630";
+        }
+
+        private static string NormalizeHeadingFontFamily(string value)
+        {
+            string family = (value ?? "").Trim();
+            if (family.Length > 128 || string.Equals(family, "inherit", StringComparison.OrdinalIgnoreCase)) return "";
+            foreach (char c in family)
+                if (char.IsControl(c) || ";{}()<>:@,!".IndexOf(c) >= 0) return "";
+            return family;
         }
 
         internal void ResetSurfaceColors()
@@ -3521,6 +3599,9 @@ namespace CodexRateMonitorNative
                 FontSize = FontSize,
                 ResetFontSize = ResetFontSize,
                 FontFamily = FontFamily,
+                HeadingFontFamily = HeadingFontFamily,
+                HeadingFontWeight = HeadingFontWeight,
+                Ornament = Ornament,
                 Background = Background,
                 CardBackground = CardBackground,
                 Border = Border,

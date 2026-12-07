@@ -136,6 +136,38 @@ internal static class TaskNotificationRegression
         Set(firstRecent, "TurnId", "revised-recent");
         string newRecent; View(snapshot, true, "zh-CN", out newRecent);
         Check(newRecent != newTurn, "recent turn identities were omitted from the fingerprint");
+        string runningStatus = (string)Get(view, "CurrentStatus");
+        Set(current, "AttentionKind", "input"); Set(current, "AttentionDetail", "Which option should I use?");
+        Set(current, "AttentionBlocking", (bool?)true); Set(current, "State", State("WaitingForInput"));
+        string attention; view = View(snapshot, true, "zh-CN", out attention);
+        Check(Get(view, "NoticeKind").ToString() == "Attention" && ((string)Get(view, "NoticeTitle")).Contains("回复")
+            && (string)Get(view, "NoticeDetail") == "Which option should I use?", "explicit pending input did not produce an inline actionable notice");
+        Set(current, "LastActivityUtc", At.AddHours(3));
+        string sameAttention; View(snapshot, true, "zh-CN", out sameAttention);
+        Check(sameAttention == attention, "attention timestamp refresh changed a stable inline notice");
+        Set(current, "AttentionDetail", "Which destination should I use?");
+        string revisedAttention; View(snapshot, true, "zh-CN", out revisedAttention);
+        Check(revisedAttention != attention, "attention detail was omitted from the display fingerprint");
+        Set(current, "AttentionBlocking", (bool?)false); Set(current, "State", State("Running"));
+        Set(current, "AttentionDetail", "");
+        view = View(snapshot, true, "zh-CN", out revisedAttention);
+        Check(Get(view, "NoticeKind").ToString() == "Attention" && (string)Get(view, "CurrentStatus") == runningStatus
+            && ((string)Get(view, "NoticeDetail")).Contains("VS Code"), "a nonblocking question was hidden, claimed paused, or lost its source-aware action");
+        Set(current, "AttentionKind", "command-approval"); Set(current, "AttentionBlocking", (bool?)true);
+        Set(current, "State", State("WaitingForInput"));
+        view = View(snapshot, true, "zh-CN", out revisedAttention);
+        Check(((string)Get(view, "NoticeTitle")).Contains("命令"), "explicit command approval was described as a generic question");
+        Set(current, "AttentionKind", "unknown"); Set(current, "AttentionBlocking", (bool?)false);
+        Set(current, "State", State("Running"));
+        view = View(snapshot, true, "zh-CN", out revisedAttention);
+        Check(((string)Get(view, "NoticeTitle")).Contains("核对") && (string)Get(view, "CurrentStatus") == runningStatus,
+            "bounded attention uncertainty fabricated a definite pending approval or stopped process");
+        Set(current, "State", State("Completed"));
+        view = View(snapshot, true, "zh-CN", out revisedAttention);
+        Check(Get(view, "NoticeKind").ToString() == "None" && (string)Get(view, "CurrentTitle") == "当前没有进行中的任务",
+            "leftover attention metadata resurrected a terminal task as current");
+        Set(current, "AttentionKind", ""); Set(current, "AttentionDetail", ""); Set(current, "AttentionBlocking", null);
+        Set(current, "State", State("Running"));
         Set(snapshot, "Current", null);
         string idle; view = View(snapshot, true, "zh-CN", out idle);
         Check((string)Get(view, "CurrentTitle") == "当前没有进行中的任务" && (string)Get(view, "CurrentTokens") == "—",
@@ -161,6 +193,67 @@ internal static class TaskNotificationRegression
         Check((string)Get(view, "CurrentTitle") == "任务监控未启用" && ((IList)Get(view, "Recent")).Count == 0,
             "disabled monitoring retained task content");
         Console.WriteLine("PASS compact drawer mapping: separate project/conversation titles, five recent turns, exact totals, maximum conversation, unknown values and stable display fingerprints.");
+    }
+
+    private static string ProjectKey(string directory)
+    {
+        object task = Task("identity", "Completed", "Same title", "vscode");
+        Set(task, "WorkingDirectory", directory);
+        return (string)TypeOf("TaskDrawerContent").GetMethod("ProjectIdentity", Static).Invoke(null, new[] { task });
+    }
+
+    private static void ProjectGroupingIdentity()
+    {
+        Check(ProjectKey(@"C:\Work\OC\") == ProjectKey("c:/work/temp/../OC/./"),
+            "equivalent Windows project paths did not share one identity");
+        Check(ProjectKey(@"C:\Work\OC") == ProjectKey(@"\\?\C:\Work\OC"),
+            "the Windows extended-length prefix split a project");
+        Check(ProjectKey(@"\\server\share\OC") == ProjectKey(@"\\?\UNC\SERVER\share\OC\"),
+            "equivalent UNC project paths did not share one identity");
+        Check(ProjectKey(@"C:\Work\OC") != ProjectKey(@"D:\Other\OC"),
+            "different directories with one basename shared an identity");
+        Check(ProjectKey("/home/Work/OC") != ProjectKey("/home/work/OC"),
+            "case-sensitive directories were merged");
+        Check(ProjectKey("/home/work/OC/") == ProjectKey("/home/work/tmp/../OC/./"),
+            "equivalent recorded POSIX directories did not share one identity");
+        Check(ProjectKey(null) == "" && ProjectKey("   ") == "",
+            "missing project metadata produced a manufactured identity");
+        object snapshot = Snapshot();
+        object first = Task("group-first", "Completed", "Same conversation title", "vscode");
+        object second = Task("group-second", "Completed", "Same conversation title", "vscode");
+        Set(first, "ProjectName", "OC"); Set(second, "ProjectName", "OC");
+        Set(first, "WorkingDirectory", @"C:\Work\OC"); Set(second, "WorkingDirectory", "c:/work/OC/");
+        Set(first, "TurnTokens", Usage(12)); Set(second, "TurnTokens", Usage(34));
+        Add(snapshot, "Recent", first); Add(snapshot, "Recent", second);
+        string before; object view = View(snapshot, true, "zh-CN", out before);
+        IList rows = (IList)Get(view, "Recent");
+        Check(rows.Count == 2 && (string)Get(rows[0], "ProjectKey") == (string)Get(rows[1], "ProjectKey") &&
+            (string)Get(rows[0], "Tokens") == "12" && (string)Get(rows[1], "Tokens") == "34",
+            "the mapper lost identity or combined separate tasks with matching titles");
+        Set(second, "WorkingDirectory", @"D:\Other\OC");
+        string after; view = View(snapshot, true, "zh-CN", out after);
+        rows = (IList)Get(view, "Recent");
+        Check(before != after && (string)Get(rows[0], "ProjectKey") != (string)Get(rows[1], "ProjectKey"),
+            "a path-only project grouping change did not update the display fingerprint");
+        Console.WriteLine("PASS project grouping identity: canonical recorded paths, separate same-name folders, exact per-task tokens and data fingerprints.");
+    }
+
+    // Loading the WinForms subclass requires the Windows net48 runtime. Keep
+    // this native UI gate separate from the pure data checks used in previews.
+    private static void ProjectGroupingOverlayGate()
+    {
+        object view = New("TaskDrawerView"), row = New("TaskDrawerRow");
+        Set(row, "Project", "OC"); Set(row, "ProjectKey", "windows:C:/WORK/OC");
+        Set(row, "Title", "A conversation"); Set(row, "Tokens", "12"); Add(view, "Recent", row);
+        MethodInfo keyMethod = TypeOf("OverlayForm").GetMethod("DrawerContentKey", Static);
+        string before = (string)keyMethod.Invoke(null, new[] { view });
+        Set(row, "ProjectKey", "windows:D:/OTHER/OC");
+        string after = (string)keyMethod.Invoke(null, new[] { view });
+        Check(before != after, "the overlay's content gate ignored project membership changes");
+        ((IList)Get(view, "Recent")).Insert(0, null);
+        Check(after == (string)keyMethod.Invoke(null, new[] { view }),
+            "null task entries changed the overlay fingerprint without changing its visible content");
+        Console.WriteLine("PASS project grouping overlay gate: path-only grouping changes redraw; invisible null records do not.");
     }
 
     private static void CompletionEvents()
@@ -224,6 +317,75 @@ internal static class TaskNotificationRegression
         Console.WriteLine("PASS completion history stays at 8192 keys without replaying retired events or blocking fresh completions.");
     }
 
+    private static object InlineView(object context, object snapshot, object settings)
+    {
+        Field(context, "taskSnapshot", snapshot);
+        string ignored;
+        object view = View(snapshot, (bool)Get(Get(settings, "Tasks"), "Enabled"), "zh-CN", out ignored);
+        Call(context, "ApplyInlineTaskNotice", view);
+        return view;
+    }
+
+    private static void InlineNotices()
+    {
+        object settings = New("MonitorSettings"); Set(settings, "Language", "zh-CN");
+        object options = Get(settings, "Tasks");
+        object context = FormatterServices.GetUninitializedObject(TypeOf("MonitorContext"));
+        Field(context, "settings", settings);
+        object completed = Task("inline-finished", "Completed", "Completed conversation", "vscode");
+        Set(completed, "ProjectName", "Autumn project"); Set(completed, "TurnTokens", Usage(456789));
+        object first = Snapshot(); Change(first, completed, "Completed"); Add(first, "Recent", completed);
+        Field(context, "taskSnapshot", first); Call(context, "NotifyTaskChanges", first);
+        object view = InlineView(context, first, settings);
+        Check(Get(view, "NoticeKind").ToString() == "Completed" && ((string)Get(view, "NoticeTitle")).Contains("完成")
+            && ((string)Get(view, "NoticeDetail")).Contains("Completed conversation")
+            && ((string)Get(view, "NoticeDetail")).Contains("Autumn project")
+            && ((string)Get(view, "NoticeDetail")).Contains("456,789"), "a live completion did not persist an exact-token inline reminder");
+        string title = (string)Get(view, "NoticeTitle"), detail = (string)Get(view, "NoticeDetail");
+        Set(first, "ScannedAtUtc", At.AddMinutes(5)); Call(context, "NotifyTaskChanges", first);
+        view = InlineView(context, first, settings);
+        Check((string)Get(view, "NoticeTitle") == title && (string)Get(view, "NoticeDetail") == detail,
+            "an unchanged scan replaced or cleared a persistent inline completion");
+
+        object running = Task("inline-next", "Running", "Next conversation", "vscode");
+        Set(first, "Current", running);
+        view = InlineView(context, first, settings);
+        Check(Get(view, "NoticeKind").ToString() == "None", "a new current task retained the previous completion banner");
+        Call(context, "NotifyTaskChanges", first); view = InlineView(context, first, settings);
+        Check(Get(view, "NoticeKind").ToString() == "None", "an already consumed completion reflashed after a new task started");
+
+        object second = Snapshot(); Set(second, "Current", running);
+        object other = Task("inline-other-finished", "Completed", "Another completed conversation", "vscode");
+        Set(other, "TurnTokens", Usage(1234)); Change(second, other, "Completed");
+        Set(running, "AttentionKind", "input"); Set(running, "AttentionDetail", "Choose the output format");
+        Set(running, "AttentionBlocking", (bool?)false);
+        Field(context, "taskSnapshot", second); Call(context, "NotifyTaskChanges", second);
+        view = InlineView(context, second, settings);
+        Check(Get(view, "NoticeKind").ToString() == "Attention" && ((string)Get(view, "NoticeTitle")).Contains("回复")
+            && (string)Get(view, "NoticeDetail") == "Choose the output format", "a completion displaced an unresolved actionable request");
+        Set(options, "NotifyOnAttention", false); view = InlineView(context, second, settings);
+        Check(Get(view, "NoticeKind").ToString() == "Attention", "notification preference hid real unresolved task state");
+        Set(running, "AttentionKind", ""); Set(running, "AttentionDetail", ""); Set(running, "AttentionBlocking", null);
+        view = InlineView(context, second, settings);
+        Check(Get(view, "NoticeKind").ToString() == "Completed", "resolved attention lost a completion from the same active task context");
+
+        Set(options, "NotifyOnCompletion", false); view = InlineView(context, second, settings);
+        Check(Get(view, "NoticeKind").ToString() == "None", "disabling completion reminders retained an old inline reminder");
+        object muted = Snapshot(); Change(muted, Task("inline-muted", "Completed", "Muted completion", "vscode"), "Completed");
+        Field(context, "taskSnapshot", muted); Call(context, "NotifyTaskChanges", muted);
+        Set(options, "NotifyOnCompletion", true); Call(context, "NotifyTaskChanges", muted);
+        view = InlineView(context, muted, settings);
+        Check(Get(view, "NoticeKind").ToString() == "None", "re-enabling reminders replayed a completion consumed while disabled");
+
+        object last = Snapshot(); Change(last, Task("inline-before-disable", "Completed", "Before disabling tasks", "vscode"), "Completed");
+        Field(context, "taskSnapshot", last); Call(context, "NotifyTaskChanges", last);
+        Set(options, "Enabled", false); view = InlineView(context, last, settings);
+        Check(Get(view, "NoticeKind").ToString() == "None", "disabled task monitoring retained an inline notice");
+        Set(options, "Enabled", true); Call(context, "NotifyTaskChanges", last); view = InlineView(context, last, settings);
+        Check(Get(view, "NoticeKind").ToString() == "None", "re-enabled monitoring restored a consumed completion notice");
+        Console.WriteLine("PASS inline notices: persistent exact-token completions, stable duplicate scans, new-task clearing, attention priority, nonblocking requests and preference/disable cleanup.");
+    }
+
     private static void HiddenOverlayNotifications()
     {
         object settings = New("MonitorSettings");
@@ -249,7 +411,7 @@ internal static class TaskNotificationRegression
         try
         {
             assembly = Assembly.LoadFrom(args[0]);
-            DrawerContent(); CompletionEvents(); BoundedCompletionHistory(); HiddenOverlayNotifications();
+            DrawerContent(); ProjectGroupingIdentity(); ProjectGroupingOverlayGate(); CompletionEvents(); BoundedCompletionHistory(); InlineNotices(); HiddenOverlayNotifications();
         }
         catch (Exception error) { Console.Error.WriteLine("FAIL " + error); Environment.ExitCode = 1; }
     }

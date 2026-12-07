@@ -14,6 +14,9 @@ namespace CodexRateMonitorNative
         private string taskDrawerFingerprint;
         private TaskCompletionNotifications taskCompletionNotifications;
         private bool taskMonitoringInitialized;
+        private TaskCompletionNotification inlineTaskCompletion;
+        private string completionActiveTaskKey;
+        private string lastAttentionNoticeKey;
 
         private void InitializeTaskMonitoring()
         {
@@ -42,8 +45,8 @@ namespace CodexRateMonitorNative
                         if (disposed || !Object.ReferenceEquals(taskMonitor, monitor) ||
                             !settings.Tasks.Enabled) return;
                         taskSnapshot = next;
-                        UpdateTaskDrawerView();
                         NotifyTaskChanges(next);
+                        UpdateTaskDrawerView();
                     });
                 };
                 monitor.Start();
@@ -54,6 +57,7 @@ namespace CodexRateMonitorNative
                 taskMonitor = null;
                 previous.Dispose();
                 taskSnapshot = null;
+                inlineTaskCompletion = null;
             }
             UpdateTaskDrawerView();
         }
@@ -64,6 +68,9 @@ namespace CodexRateMonitorNative
             string fingerprint;
             TaskDrawerView view = TaskDrawerContent.Create(taskSnapshot,
                 settings.Tasks != null && settings.Tasks.Enabled, settings.Language, out fingerprint);
+            ApplyInlineTaskNotice(view);
+            fingerprint += "\nnotice:" + view.NoticeKind + ":" +
+                (view.NoticeTitle ?? "").Length + ":" + view.NoticeTitle + ":" + view.NoticeDetail;
             if (String.Equals(taskDrawerFingerprint, fingerprint, StringComparison.Ordinal)) return;
             taskDrawerFingerprint = fingerprint;
             // A scan timestamp or an unchanged token snapshot must not repaint
@@ -74,7 +81,15 @@ namespace CodexRateMonitorNative
         private void ToggleTaskPanel()
         {
             if (disposed || overlay.IsDisposed) return;
+            bool closing = overlay.TaskDrawerExpanded;
             overlay.ToggleTaskDrawer();
+            // Opening lets the user read the completion; folding acknowledges
+            // it. A pending approval/input is state, never dismissed by a click.
+            if (closing && inlineTaskCompletion != null)
+            {
+                inlineTaskCompletion = null;
+                UpdateTaskDrawerView();
+            }
             if (overlay.TaskDrawerExpanded && taskMonitor != null) taskMonitor.Refresh();
         }
 
@@ -102,8 +117,53 @@ namespace CodexRateMonitorNative
         private void NotifyTaskChanges(TaskActivitySnapshot next)
         {
             TaskCompletionNotification message = PrepareTaskNotification(next);
-            if (message == null || trayIcon == null) return;
-            trayIcon.ShowBalloonTip(5000, message.Title, message.Body, ToolTipIcon.Info);
+            if (message == null) return;
+            inlineTaskCompletion = message;
+            completionActiveTaskKey = TaskDrawerContent.Key(next == null ? null : next.Current);
+            // Visible overlays own their reminders. A deliberately hidden or
+            // fullscreen-suppressed overlay still has the existing tray fallback.
+            if (trayIcon != null && !OverlayCanShowNotice())
+                trayIcon.ShowBalloonTip(5000, message.Title, message.Body, ToolTipIcon.Info);
+        }
+
+        private bool OverlayCanShowNotice()
+        {
+            return overlay != null && !overlay.IsDisposed && !overlay.UserHidden &&
+                overlay.IsHandleCreated && NativeMethods.IsWindowVisible(overlay.Handle);
+        }
+
+        private void ApplyInlineTaskNotice(TaskDrawerView view)
+        {
+            if (settings.Tasks == null || !settings.Tasks.Enabled)
+            {
+                inlineTaskCompletion = null;
+                lastAttentionNoticeKey = null;
+                return;
+            }
+            if (!settings.Tasks.NotifyOnCompletion) inlineTaskCompletion = null;
+            string currentKey = TaskDrawerContent.Key(taskSnapshot == null ? null : taskSnapshot.Current);
+            if (inlineTaskCompletion != null && currentKey.Length > 0 &&
+                !String.Equals(currentKey, completionActiveTaskKey, StringComparison.Ordinal))
+                inlineTaskCompletion = null;
+            if (view.NoticeKind == TaskNoticeKind.Attention)
+            {
+                string attentionKey = currentKey + "\n" + view.NoticeTitle + "\n" + view.NoticeDetail;
+                bool changed = !String.Equals(lastAttentionNoticeKey, attentionKey, StringComparison.Ordinal);
+                lastAttentionNoticeKey = attentionKey;
+                if (settings.Tasks.NotifyOnAttention && changed && trayIcon != null &&
+                    taskSnapshot != null && !taskSnapshot.IsInitialScan && !OverlayCanShowNotice())
+                    trayIcon.ShowBalloonTip(5000, view.NoticeTitle, view.NoticeDetail, ToolTipIcon.Warning);
+                // Attention always remains readable as task state even when
+                // the separate notification preference is disabled.
+                return;
+            }
+            lastAttentionNoticeKey = null;
+            if (inlineTaskCompletion != null)
+            {
+                view.NoticeKind = TaskNoticeKind.Completed;
+                view.NoticeTitle = inlineTaskCompletion.Title;
+                view.NoticeDetail = inlineTaskCompletion.Detail;
+            }
         }
 
         private void DisposeTaskMonitoring()
@@ -148,8 +208,8 @@ namespace CodexRateMonitorNative
             {
                 current = snapshot.Current;
                 // The latest completed turn belongs in Recent, never in Current.
-                if (current != null && current.State != TaskActivityState.Running &&
-                    current.State != TaskActivityState.WaitingForInput) current = null;
+                if (current != null && (TaskLogParser.IsTerminal(current.State) || (current.State != TaskActivityState.Running &&
+                    current.State != TaskActivityState.WaitingForInput && String.IsNullOrEmpty(current.AttentionKind)))) current = null;
                 if (current != null)
                 {
                     view.CurrentTitle = Title(current, language);
@@ -157,6 +217,19 @@ namespace CodexRateMonitorNative
                     view.CurrentStatus = I18n.Translate(current.State == TaskActivityState.Running
                         ? "TaskStateRunning" : "TaskStateWaitingForInput", language);
                     view.CurrentTokens = Tokens(current.TurnTokens == null ? null : current.TurnTokens.TotalTokens);
+                    if (!String.IsNullOrEmpty(current.AttentionKind) || current.State == TaskActivityState.WaitingForInput)
+                    {
+                        view.NoticeKind = TaskNoticeKind.Attention;
+                        view.NoticeTitle = I18n.Translate(AttentionTitleKey(current.AttentionKind), language);
+                        view.NoticeDetail = SingleLine(current.AttentionDetail, 160);
+                        if (view.NoticeDetail.Length == 0)
+                        {
+                            string source = new string(SingleLine(current.Source, 80).Where(Char.IsLetterOrDigit).ToArray()).ToLowerInvariant();
+                            view.NoticeDetail = I18n.Translate(source.Contains("vscode") || source.Contains("visualstudiocode")
+                                ? "TaskNoticeReturnVsCode" : "TaskNoticeReturnCodex", language);
+                        }
+                        if (current.AttentionBlocking != false) view.CurrentStatus = view.NoticeTitle;
+                    }
                 }
                 view.WeekTokens = Tokens(snapshot.WeekTokens);
                 view.MonthTokens = Tokens(snapshot.MonthTokens);
@@ -182,7 +255,8 @@ namespace CodexRateMonitorNative
                         if (key.Length > 0 && !keys.Add(key)) continue;
                         recent.Add(task);
                         view.Recent.Add(new TaskDrawerRow {
-                            Project = SingleLine(task.ProjectName, 100), Title = Title(task, language),
+                            Project = SingleLine(task.ProjectName, 100), ProjectKey = ProjectIdentity(task),
+                            Title = Title(task, language),
                             Tokens = Tokens(task.TurnTokens == null ? null : task.TurnTokens.TotalTokens) });
                         if (recent.Count == 5) break;
                     }
@@ -191,16 +265,63 @@ namespace CodexRateMonitorNative
             Append(content, I18n.ResolveLanguage(language));
             Append(content, Key(current));
             foreach (string value in new string[] { view.CurrentTitle, view.CurrentProject, view.CurrentStatus, view.CurrentTokens,
-                view.WeekTokens, view.MonthTokens, view.MaxTokens, view.MaxTaskTitle, view.StatisticsNote }) Append(content, value);
+                view.WeekTokens, view.MonthTokens, view.MaxTokens, view.MaxTaskTitle, view.StatisticsNote,
+                view.NoticeKind.ToString(), view.NoticeTitle, view.NoticeDetail }) Append(content, value);
             for (int i = 0; i < recent.Count; i++)
             {
                 Append(content, Key(recent[i]));
                 Append(content, view.Recent[i].Project);
+                Append(content, view.Recent[i].ProjectKey);
                 Append(content, view.Recent[i].Title);
                 Append(content, view.Recent[i].Tokens);
             }
             fingerprint = content.ToString();
             return view;
+        }
+
+        private static string AttentionTitleKey(string kind)
+        {
+            if (kind == "input") return "TaskNoticeInput";
+            if (kind == "permissions") return "TaskNoticePermissions";
+            if (kind == "command-approval") return "TaskNoticeCommandApproval";
+            if (kind == "file-approval") return "TaskNoticeFileApproval";
+            if (kind == "external") return "TaskNoticeExternal";
+            if (kind == "unknown") return "TaskNoticeStateUncertain";
+            return "TaskNoticeAttentionFallback";
+        }
+
+        // Normalize only the recorded directory, without resolving paths on this
+        // machine or displaying them. Identical basenames in different folders
+        // must not merge; Windows separators/case and harmless dot segments do.
+        internal static string ProjectIdentity(TaskActivity task)
+        {
+            if (task == null || String.IsNullOrWhiteSpace(task.WorkingDirectory)) return "";
+            string directory = task.WorkingDirectory.Trim().Replace('\\', '/');
+            if (directory.StartsWith("//?/UNC/", StringComparison.OrdinalIgnoreCase))
+                directory = "//" + directory.Substring(8);
+            else if (directory.StartsWith("//?/", StringComparison.Ordinal) && directory.Length > 5 && directory[5] == ':')
+                directory = directory.Substring(4);
+            bool drive = directory.Length >= 2 && Char.IsLetter(directory[0]) && directory[1] == ':';
+            bool unc = directory.StartsWith("//", StringComparison.Ordinal);
+            bool rooted = unc || directory.StartsWith("/", StringComparison.Ordinal) ||
+                (drive && directory.Length > 2 && directory[2] == '/');
+            int offset = drive ? 2 : unc ? 2 : rooted ? 1 : 0;
+            string prefix = drive ? directory.Substring(0, 2) + (rooted ? "/" : "") : unc ? "//" : rooted ? "/" : "";
+            var segments = new List<string>();
+            int protectedSegments = unc ? 2 : 0;
+            foreach (string segment in directory.Substring(offset).Split(new[] { '/' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (segment == ".") continue;
+                if (segment == "..")
+                {
+                    if (segments.Count > protectedSegments && segments[segments.Count - 1] != "..")
+                        segments.RemoveAt(segments.Count - 1);
+                    else if (!rooted) segments.Add(segment);
+                }
+                else segments.Add(segment);
+            }
+            string normalized = prefix + String.Join("/", segments.ToArray());
+            return drive || unc ? "windows:" + normalized.ToUpperInvariant() : "directory:" + normalized;
         }
 
         internal static string Tokens(long? value)
@@ -254,6 +375,7 @@ namespace CodexRateMonitorNative
         public string Title { get; set; }
         public string Body { get; set; }
         public int Count { get; set; }
+        public string Detail { get; set; }
     }
 
     internal sealed class TaskCompletionNotifications
@@ -293,7 +415,12 @@ namespace CodexRateMonitorNative
             string body = String.Join("\n", completed.Take(3).Select(task =>
                 Source(task.Source) + " · " + TaskDrawerContent.SingleLine(TaskDrawerContent.Title(task, language), 100)).ToArray());
             return new TaskCompletionNotification {
-                Title = TaskDrawerContent.Clip(title, 63), Body = TaskDrawerContent.Clip(body, 240), Count = completed.Count };
+                Title = TaskDrawerContent.Clip(title, 63), Body = TaskDrawerContent.Clip(body, 240), Count = completed.Count,
+                Detail = completed.Count == 1 ? (String.IsNullOrWhiteSpace(completed[0].ProjectName) ? "" :
+                    TaskDrawerContent.SingleLine(completed[0].ProjectName, 60) + " · ") +
+                    TaskDrawerContent.SingleLine(TaskDrawerContent.Title(completed[0], language), 120) +
+                    " · " + TaskDrawerContent.Tokens(completed[0].TurnTokens == null ? null : completed[0].TurnTokens.TotalTokens) + " Token" :
+                    TaskDrawerContent.SingleLine(body, 180) };
         }
 
         private void RememberHistory(IEnumerable<TaskActivity> tasks)

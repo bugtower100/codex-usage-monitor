@@ -1,4 +1,4 @@
-# 秋日玻璃悬浮窗、任务面板与 Token 用量
+# 默认主题、悬浮任务区与 Token 用量
 
 本分支基于 D1NOOO/codex-usage-monitor v0.3.3，保留原生 Windows 悬浮窗与额度查询方式。新增选项位于托盘菜单的「外观设置」，支持实时预览；「保存并关闭」写入 `settings.json`，取消恢复此前设置。
 
@@ -6,17 +6,19 @@
 
 打开本 fork 的 [Actions → CI](https://github.com/bugtower100/codex-usage-monitor/actions/workflows/ci.yml)，选择本功能分支或对应 PR 的成功运行，下载 `CodexRateMonitor-windows` 构建产物。解压到一个新目录，退出旧监视器，再启动其中的 `CodexRateMonitor.exe`。开发构建不是正式 Release，版本号可能与上游相同。
 
-保留原有设置时，将旧的 `settings.json` 复制到新目录。新增字段缺失时有兼容默认值；若想使用本分支的暖色与等高卡片，在外观设置点击「秋日预设」，再保存。首次安装的默认配置已经使用秋日配色及 36 的重置券行高。
+保留原有设置时，将旧的 `settings.json` 复制到新目录。新增字段缺失时有兼容默认值；若想使用新版主题与等高卡片，在外观设置点击「默认预设」，再保存。已有自定义配色不会自动替换；首次安装的配置使用新版默认主题及 36 的重置券行高。
 
-## 秋日玻璃效果
+## 默认主题与透光效果
 
-“秋日预设”替代原浅色预设。浅羊皮纸底色、细金边与茶铜／橄榄色进度条保持暖色层次，文字保持不透明。预设默认使用不模糊的透光效果，避免厚重磨砂；需要原生磨砂时，可以在“玻璃效果”中切换。底色与卡片分别控制不透明度，整体不透明度通常保持 100%。这些背景透明度不会再被直接赋给不接受透明色的 WinForms 窗口背景，修复“控件不支持透明的背景色”错误。
+“默认预设”采用新艺术风格的浅象牙色、植物绿和细金线。顶部短标题与项目名使用 A 版「霞鹜文楷轻便版 Medium」，正文与 Token 保持清晰。叶片与中央花苞在独立的顶部留白中绘制，不覆盖额度文字；静态植物曲线直接绘制在原有位图表面，不加载纹理图片、不增加动画或定时器。金色只用于装饰，文字保持不透明。预设默认使用不模糊的透光效果，避免厚重磨砂；需要原生磨砂时，可以在“玻璃效果”中切换。底色与卡片分别控制不透明度，整体不透明度通常保持 100%。这些背景透明度不会再被直接赋给不接受透明色的 WinForms 窗口背景，修复“控件不支持透明的背景色”错误。
 
 桌面悬浮模式的原生玻璃通过 Windows 合成器处理主悬浮窗背后的内容。Windows 11 优先使用系统 Acrylic 材质；Windows 10 尝试原生 Acrylic / Blur。是否可用由系统版本、显卡和系统设置决定。高对比度、远程会话、系统关闭透明效果或原生调用不可用时，自动改用较实的清晰底色。窗口吸附模式也使用清晰底色，保证鼠标点击继续传递到被吸附的应用。伴随背景只覆盖卡片区域，不覆盖顶部图片的透明留白，并随主窗移动、隐藏和销毁。
 
 想先比较透光效果，可以将“背景效果”设为“不模糊”，保留底色和卡片的透明度；想比较原生模糊，则切换到桌面悬浮模式并选择“原生毛玻璃”。整体不透明度保持 100%，文字不会随着背景一起变淡。
 
-构建包内提供两份可直接导入的主题：`style-examples/autumn-translucent.css` 为透光版，`style-examples/autumn.css` 为原生毛玻璃版。两版使用相同的浅秋配色和布局，磨砂版进一步降低前景覆盖，便于在同一桌面背景上对比。当前任务卡片、交替行、统计区和 Token 强调色可以独立设置；改条纹颜色不会再连带改变数字颜色。
+构建包在 `resources/fonts` 中提供所选的一款标题字体及完整 OFL 授权文件，无需手动安装到 Windows。程序只在使用该字体时加载一次，并在进程内复用；其它自定义字体仍使用系统已安装字体。请保留整个解压目录，勿只移动 EXE。字体文件缺失时会回退到系统字体，不影响任务和用量显示。构建时从官方固定版本下载并校验 SHA-256；来源与许可见[第三方字体说明](third-party-fonts.md)。
+
+构建包内的 `style-examples/default.css` 与「默认预设」采用同一配色。原 `style-examples/autumn-translucent.css` 和 `style-examples/autumn.css` 作为旧主题保留，仍可单独导入。当前任务卡片、交替行、统计区和 Token 强调色可以独立设置；改条纹颜色不会再连带改变数字颜色。
 
 设置页中的预览用于检查配色和布局；实际背景模糊以桌面的主悬浮窗为准。`--backdrop` 是程序显式支持的主题变量，仍不接受任意浏览器 CSS 或 `backdrop-filter` 规则。
 
@@ -24,7 +26,7 @@
 
 点击悬浮条底部的任务入口，任务区在同一个窗口内向下展开；再次点击箭头收起。屏幕下方空间不足时，整个悬浮窗向上调整，任务区仍在悬浮条下方；小屏幕可在任务区使用滚轮。窗口和按钮位置不会随每轮扫描重建，相同任务快照不会额外触发重绘。
 
-任务区只保留当前任务、最近最多 5 条任务和可折叠的用量统计。项目名以较大的粗体显示，对话名另起一行并略微缩进，Token 在右侧对齐；项目名来自日志记录的工作目录，缺失时不从对话内容猜测。没有进行中的任务时直接显示空闲。一个会话中的不同轮次分别计入近期任务，不把整个会话的累计值冒充当前轮次用量。
+任务区只保留当前任务、最近最多 5 条任务和可折叠的用量统计。同一项目的任务合并成一组，较大的项目标题只显示一次，对话逐行缩进排列，各自的 Token 在右侧对齐。分组按最近一条任务排序，最多仍显示 5 条任务；工作目录不同但名称相同的项目不会合并。项目名来自日志记录的工作目录，缺失时不从对话内容猜测。没有进行中的任务时直接显示空闲。一个会话中的不同轮次分别计入近期任务，不把整个会话的累计值冒充当前轮次用量。
 
 “用量统计”默认收起。点击后显示本周／本月／最高单次三列，以及最高单次用量对应的对话名；再次点击收起。普通刷新、折叠任务区或隐藏后恢复都会保留本次运行中的统计展开选择。长标题按可用空间换行或省略，小屏幕仍可滚动。最高对话从完整的已索引记录中选取，可以不在最近 5 条之内；并列时优先显示较新的任务。
 
@@ -36,7 +38,11 @@
 
 任务来源是本机 Codex 会话日志：使用 `CODEX_HOME` 指定的目录，否则读取用户目录下 `.codex/sessions`。包括写入这些本机日志的 VS Code Codex 会话；网页对话、其它电脑或未保存到本机的云任务不会出现在这里。
 
-外观设置只保留任务监控和任务完成提醒两个开关。程序识别日志中的真实完成事件后发送托盘通知；每轮只提醒一次，首次读取历史记录或补扫统计不会批量弹窗。隐藏主窗不关闭提醒，点击提醒展开任务区。长时间没有新记录不会被当作完成。
+外观设置只保留任务监控和任务完成提醒两个开关。程序识别真实完成事件后，在原悬浮条中显示对勾和“任务已完成”；点击展开可看项目、对话和本轮 Token，再次收起即已读。悬浮窗可见时不另弹系统气泡，隐藏或全屏避让时才使用原有托盘通知兜底。每轮只提醒一次，首次读取历史记录或补扫统计不会批量提醒。长时间没有新记录不会被当作完成。
+
+需要回复、批准命令、批准修改或授予权限时，悬浮条显示深琥珀色感叹号和明确状态，展开后显示简短说明。点击查看不会解除待操作状态；对应请求被处理、取消或任务结束后才解除。问题可以是非阻塞的，因此“需要回复”不等同于整个任务暂停。
+
+普通会话日志不保存全部 VS Code 审批事件。日志模式只显示能够确认的待回复请求，不根据长时间无输出猜测审批。Windows 原生 VS Code 可选用[实时状态连接说明](real-time-status.zh-CN.md)中的桥接器，旁路接收真实请求和解决事件。桥接器不批准、拒绝或代填任何请求；它是通过开发用 CLI 覆盖设置实现的可选集成，需要一次配置，并可随时恢复原设置。
 
 ## Token 统计口径
 
@@ -77,7 +83,7 @@
 
 默认在周额度距离下次重置不超过 **8 小时**、最早到期的重置券距离到期不超过 **24 小时**时，改变对应的时间文字颜色。数量、百分比和用量进度条仍沿用各自的颜色规则。
 
-秋日预设替代原浅色入口，临期文字使用深赭色 `#7D5119` 和深红色 `#90392F`，让小字号提醒在浅背景上更清楚。
+默认预设中的临期文字使用深赭色 `#76380E` 和深红色 `#64201E`，让小字号提醒在浅背景上更清楚。
 
 - 「接近截止时间时变色」控制颜色提醒。
 - 「显示剩余时长」控制周额度和重置券的时间格式。可以关闭它，继续显示日期，同时保留颜色提醒。
@@ -123,23 +129,26 @@
 
 **这是原生绘制支持的有限 CSS 主题变量，不是浏览器 CSS 引擎。** 只接受一个 `:root` 声明块和下列变量；不支持选择器布局、Flexbox/Grid、动画、`@import`、`url()`、`var()` 或脚本。未知属性和非法值会报错，整份导入失败时不部分覆盖原主题。文件采用 UTF-8，大小不超过 64 KiB。
 
-现成主题：[浅秋透光](../style-examples/autumn-translucent.css)、[浅秋磨砂](../style-examples/autumn.css)、[深蓝灰](../style-examples/deep-blue.css)。
+现成主题：[默认预设](../style-examples/default.css)、[深蓝灰](../style-examples/deep-blue.css)；旧版[浅秋透光](../style-examples/autumn-translucent.css)与[浅秋磨砂](../style-examples/autumn.css)保留供选择。
 
 ```css
 :root {
   --backdrop: none;
-  --backdrop-tint: #F5D89A30;
-  --background: #F7E6C9B0;
-  --background-end: #F4E0BFB0;
-  --card-background: #FFF1D870;
-  --card-background-end: #FFF1D848;
-  --task-card-background: #FFF1D866;
-  --task-row-background: #9A79431A;
-  --statistics-background: #FFF1D858;
-  --task-token-text: #30291F;
-  --divider: #9A794340;
-  --surface-highlight: #FFFDF36B;
-  --text: #30291F;
+  --backdrop-tint: #E8EED630;
+  --background: #F5F2E8C0;
+  --background-end: #EAF0E3B8;
+  --card-background: #FFFFFF42;
+  --card-background-end: #FFFDF328;
+  --task-card-background: #FFFDF35C;
+  --task-row-background: #58704A10;
+  --statistics-background: #FFFFFF48;
+  --task-token-text: #294531;
+  --divider: #85936A36;
+  --surface-highlight: #FFFFFF80;
+  --text: #283E31;
+  --heading-font-family: "LXGW WenKai Lite Medium";
+  --heading-font-weight: 400;
+  --ornament: botanical;
   --opacity: 1;
   --stacked-card-width: 280px;
   --usage-row-height: 36px;
@@ -158,7 +167,7 @@
 | 组件配色 | `--task-card-background`, `--task-row-background`, `--statistics-background`, `--task-token-text`, `--divider` |
 | 静态材质 | `--background-end`, `--card-background-end`, `--surface-highlight` |
 | 原生玻璃 | `--backdrop`（`none` / `acrylic`）, `--backdrop-tint`（RGBA） |
-| 字体与外观 | `--font-size`, `--reset-font-size`, `--font-family`, `--corner-radius`, `--opacity`, `--scale` |
+| 字体与外观 | `--font-size`, `--reset-font-size`, `--font-family`, `--heading-font-family`（字体名 / `inherit`），`--heading-font-weight`（`normal` / `bold` / `400` / `700`）, `--ornament`（`none` / `botanical`）, `--corner-radius`, `--opacity`, `--scale` |
 | 布局 | `--stacked-card-width`, `--usage-row-height`, `--credits-row-height`, `--row-gap` |
 | 倒计时 | `--weekly-warning-hours`, `--credits-warning-hours`, `--weekly-countdown-color`, `--credits-countdown-color` |
 | 图片布局 | `--mascot-height`, `--mascot-max-width`, `--mascot-gap`, `--mascot-alignment` |
@@ -196,3 +205,5 @@
 ```
 
 CI 还运行原有额度刷新、身份恢复、窗口附着、DPI 与布局回归，构建产物包含可运行程序和主题示例。定制版的更新检查指向本 fork，避免被上游原版更新覆盖；fork 尚无正式 Release 时，更新检查可能显示暂时无法检测更新。
+
+`--heading-font-family: inherit` 让项目标题沿用正文字体；`--ornament: none` 关闭植物线饰。新变量缺失的旧 JSON 仍沿用原有字体与无装饰效果，导入旧主题示例也会显式恢复这种表现。新艺术默认主题不包含字体文件或远程资源，系统找不到指定字体时使用本地字体回退。

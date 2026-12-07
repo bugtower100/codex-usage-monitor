@@ -7,6 +7,13 @@ using System.Globalization;
 
 namespace CodexRateMonitorNative
 {
+    internal enum TaskNoticeKind
+    {
+        None,
+        Attention,
+        Completed
+    }
+
     // Presentation data only: monitoring, formatting and refresh scheduling
     // belong to MonitorContext. The drawer does not own a window or a timer.
     internal sealed class TaskDrawerView
@@ -15,6 +22,9 @@ namespace CodexRateMonitorNative
         public string CurrentTitle { get; set; }
         public string CurrentStatus { get; set; }
         public string CurrentTokens { get; set; }
+        public TaskNoticeKind NoticeKind { get; set; }
+        public string NoticeTitle { get; set; }
+        public string NoticeDetail { get; set; }
         public string WeekTokens { get; set; }
         public string MonthTokens { get; set; }
         public string MaxTokens { get; set; }
@@ -28,19 +38,29 @@ namespace CodexRateMonitorNative
     internal sealed class TaskDrawerRow
     {
         public string Project { get; set; }
+        public string ProjectKey { get; set; }
         public string Title { get; set; }
         public string Tokens { get; set; }
+    }
+
+    internal sealed class TaskDrawerGroup
+    {
+        public string Project { get; set; }
+        public List<TaskDrawerRow> Rows { get; private set; }
+        public TaskDrawerGroup() { Rows = new List<TaskDrawerRow>(); }
     }
 
     internal static class TaskDrawerRenderer
     {
         private const int MaximumRecent = 5;
-        private const float CurrentHeight = 66;
-        private const float ProjectRowHeight = 44;
+        private const float BaseCurrentHeight = 66;
+        private const float NoticeHeight = 40;
+        private const float ProjectHeadingHeight = 21;
+        private const float ConversationHeight = 23;
         private const float PlainRowHeight = 28;
         private const float StatisticsToggleHeight = 26;
         private const float StatisticsHeight = 56;
-        private const float MaximumTitleHeight = 44;
+        private const float MaximumTitleHeight = 48;
 
         public static int GetLogicalHeight(TaskDrawerView view)
         { return GetLogicalHeight(view, false); }
@@ -49,7 +69,7 @@ namespace CodexRateMonitorNative
         {
             // Only five conversations are ever measured or painted. Statistics
             // are absent from the normal height, not merely covered by a card.
-            float height = 4 + CurrentHeight + 6 + 16 + RecentHeight(view) +
+            float height = 4 + CurrentHeight(view) + 6 + 16 + RecentHeight(view) +
                 6 + StatisticsToggleHeight + 8;
             if (statisticsExpanded)
                 height += 4 + StatisticsHeight + 4 + MaximumTitleHeight +
@@ -57,22 +77,55 @@ namespace CodexRateMonitorNative
             return (int)Math.Ceiling(height);
         }
 
-        private static float RecentHeight(TaskDrawerView view)
+        private static bool HasNoticeDetail(TaskDrawerView view)
+        { return view != null && view.NoticeKind != TaskNoticeKind.None && !string.IsNullOrWhiteSpace(view.NoticeDetail); }
+
+        private static float CurrentHeight(TaskDrawerView view)
+        { return BaseCurrentHeight + (HasNoticeDetail(view) ? NoticeHeight : 0); }
+
+        // Select at most five individual tasks before grouping. First appearance
+        // determines group order, so each project's most recent task stays first.
+        // Identity comes from cwd when known; display names are a legacy fallback.
+        internal static List<TaskDrawerGroup> GroupRecent(TaskDrawerView view)
         {
+            var groups = new List<TaskDrawerGroup>();
+            var known = new Dictionary<string, TaskDrawerGroup>(StringComparer.Ordinal);
             int count = 0;
-            float height = 0;
             if (view != null && view.Recent != null)
                 foreach (TaskDrawerRow row in view.Recent)
                 {
                     if (row == null) continue;
-                    height += RowHeight(row);
+                    string project = string.IsNullOrWhiteSpace(row.Project) ? "" : row.Project.Trim();
+                    string identity = !string.IsNullOrWhiteSpace(row.ProjectKey) ? "key:" + row.ProjectKey :
+                        project.Length > 0 ? "name:" + project : "";
+                    TaskDrawerGroup group;
+                    if (identity.Length == 0 || !known.TryGetValue(identity, out group))
+                    {
+                        group = new TaskDrawerGroup { Project = project };
+                        groups.Add(group);
+                        if (identity.Length > 0) known.Add(identity, group);
+                    }
+                    if (group.Project.Length == 0 && project.Length > 0) group.Project = project;
+                    group.Rows.Add(row);
                     if (++count == MaximumRecent) break;
                 }
-            return count == 0 ? PlainRowHeight : height;
+            return groups;
         }
 
-        private static float RowHeight(TaskDrawerRow row)
-        { return row != null && !string.IsNullOrWhiteSpace(row.Project) ? ProjectRowHeight : PlainRowHeight; }
+        private static float RecentHeight(TaskDrawerView view)
+        {
+            List<TaskDrawerGroup> groups = GroupRecent(view);
+            if (groups.Count == 0) return PlainRowHeight;
+            float height = 0;
+            foreach (TaskDrawerGroup group in groups) height += GroupHeight(group);
+            return height;
+        }
+
+        private static float GroupHeight(TaskDrawerGroup group)
+        {
+            return string.IsNullOrWhiteSpace(group.Project) ? group.Rows.Count * PlainRowHeight :
+                ProjectHeadingHeight + group.Rows.Count * ConversationHeight;
+        }
 
         // Both painting and the overlay's mouse handling use this logical-pixel
         // rectangle. Intersecting it with the viewport keeps scrolled controls
@@ -84,7 +137,7 @@ namespace CodexRateMonitorNative
             if (float.IsNaN(scrollOffset) || float.IsInfinity(scrollOffset)) scrollOffset = 0;
             float padding = Math.Min(8, logicalBounds.Width / 12);
             var bounds = new RectangleF(logicalBounds.Left + padding,
-                logicalBounds.Top + 4 + CurrentHeight + 6 + 16 + RecentHeight(view) + 6 - Math.Max(0, scrollOffset),
+                logicalBounds.Top + 4 + CurrentHeight(view) + 6 + 16 + RecentHeight(view) + 6 - Math.Max(0, scrollOffset),
                 Math.Max(1, logicalBounds.Width - padding * 2), StatisticsToggleHeight);
             return RectangleF.Intersect(bounds, logicalBounds);
         }
@@ -120,32 +173,28 @@ namespace CodexRateMonitorNative
                 float width = Math.Max(1, logicalBounds.Width - padding * 2);
                 float top = logicalBounds.Top + 4 - scrollOffset;
                 using (Font label = CreateFont(style, 10, FontStyle.Regular))
-                using (Font project = CreateFont(style, 13.5f, FontStyle.Bold))
+                using (Font project = ThemeTypography.CreateHeading(style, 13.5f, FontStyle.Bold))
                 using (Font title = CreateFont(style, 11.5f, FontStyle.Regular))
                 using (Font noteFont = CreateFont(style, 9.5f, FontStyle.Regular))
                 {
+                    float currentHeight = CurrentHeight(view);
                     DrawCurrent(graphics, settings, view, palette, label, project, title,
-                        new RectangleF(left, top, width, CurrentHeight));
-                    top += CurrentHeight + 6;
+                        new RectangleF(left, top, width, currentHeight));
+                    top += currentHeight + 6;
                     DrawText(graphics, T("TaskDrawerRecent", settings), label, palette.Muted,
                         new RectangleF(left + 3, top, width * 0.65f, 16), false, false);
                     DrawText(graphics, "Token", label, palette.Muted,
                         new RectangleF(left + width * 0.65f, top, width * 0.35f - 3, 16), true, false);
                     top += 16;
-                    int drawn = 0;
-                    if (view.Recent != null)
+                    List<TaskDrawerGroup> groups = GroupRecent(view);
+                    foreach (TaskDrawerGroup group in groups)
                     {
-                        foreach (TaskDrawerRow row in view.Recent)
-                        {
-                            if (row == null) continue;
-                            float rowHeight = RowHeight(row);
-                            DrawRecent(graphics, settings, row, palette, project, title,
-                                new RectangleF(left, top, width, rowHeight), drawn);
-                            top += rowHeight;
-                            if (++drawn == MaximumRecent) break;
-                        }
+                        float groupHeight = GroupHeight(group);
+                        DrawRecentGroup(graphics, settings, group, palette, project, title,
+                            new RectangleF(left, top, width, groupHeight));
+                        top += groupHeight;
                     }
-                    if (drawn == 0)
+                    if (groups.Count == 0)
                     {
                         DrawText(graphics, T("TaskDrawerRecentEmpty", settings), title, palette.Muted,
                             new RectangleF(left + 4, top, width - 8, PlainRowHeight), false, false);
@@ -165,7 +214,7 @@ namespace CodexRateMonitorNative
                             new RectangleF(left + 4, top, width - 8, 14), false, false);
                         DrawText(graphics, string.IsNullOrWhiteSpace(view.MaxTaskTitle) ?
                             T("TaskDrawerMaximumUnavailable", settings) : view.MaxTaskTitle,
-                            title, palette.Text, new RectangleF(left + 4, top + 14, width - 8, 30), false, true);
+                            title, palette.Text, new RectangleF(left + 4, top + 14, width - 8, 34), false, true);
                         top += MaximumTitleHeight;
                         if (!string.IsNullOrWhiteSpace(view.StatisticsNote))
                             DrawText(graphics, view.StatisticsNote, noteFont, palette.Muted,
@@ -195,7 +244,7 @@ namespace CodexRateMonitorNative
             float numberLeft = left + inner - numberWidth;
             DrawText(graphics, T("TaskDrawerCurrent", settings), label, palette.Muted,
                 new RectangleF(left, bounds.Top + 5, inner * 0.47f, 15), false, false);
-            DrawText(graphics, view.CurrentStatus, label, palette.Primary,
+            DrawText(graphics, view.CurrentStatus, label, view.NoticeKind == TaskNoticeKind.Attention ? palette.Attention : palette.Primary,
                 new RectangleF(left + inner * 0.47f, bounds.Top + 5, inner * 0.53f, 15), true, false);
             string current = string.IsNullOrWhiteSpace(view.CurrentTitle)
                 ? T("TaskDrawerIdle", settings) : view.CurrentTitle;
@@ -214,35 +263,67 @@ namespace CodexRateMonitorNative
                 new RectangleF(numberLeft, bounds.Top + 23, numberWidth, 28), 17, 2);
             DrawText(graphics, T("TaskDrawerTurnTokens", settings), label, palette.Muted,
                 new RectangleF(numberLeft, bounds.Top + 51, numberWidth, 12), true, false);
+            if (HasNoticeDetail(view))
+            {
+                Color notice = view.NoticeKind == TaskNoticeKind.Attention ? palette.Attention : palette.Completed;
+                var noticeBounds = new RectangleF(bounds.Left + 5, bounds.Top + BaseCurrentHeight,
+                    Math.Max(1, bounds.Width - 10), NoticeHeight - 4);
+                using (var path = Rounded(noticeBounds, 5))
+                using (var fill = new SolidBrush(Color.FromArgb(18, notice)))
+                    graphics.FillPath(fill, path);
+                using (var accent = new Pen(notice, 1.7f))
+                    graphics.DrawLine(accent, noticeBounds.Left, noticeBounds.Top + 4,
+                        noticeBounds.Left, noticeBounds.Bottom - 4);
+                DrawText(graphics, view.NoticeDetail, title, palette.Text,
+                    new RectangleF(noticeBounds.Left + 7, noticeBounds.Top + 1,
+                        Math.Max(1, noticeBounds.Width - 12), 34), false, true);
+            }
         }
 
-        private static void DrawRecent(Graphics graphics, MonitorSettings settings, TaskDrawerRow row,
-            DrawerPalette palette, Font project, Font title, RectangleF bounds, int index)
+        private static void DrawRecentGroup(Graphics graphics, MonitorSettings settings, TaskDrawerGroup group,
+            DrawerPalette palette, Font project, Font title, RectangleF bounds)
         {
-            if ((index & 1) == 0)
-                using (var brush = new SolidBrush(palette.Row))
-                    graphics.FillRectangle(brush, bounds);
-            bool hasProject = !string.IsNullOrWhiteSpace(row.Project);
+            using (GraphicsPath path = Rounded(new RectangleF(bounds.Left, bounds.Top,
+                bounds.Width, Math.Max(1, bounds.Height - 2)), 5))
+            using (var brush = new SolidBrush(palette.Row))
+                graphics.FillPath(brush, path);
+            bool hasProject = !string.IsNullOrWhiteSpace(group.Project);
+            float top = bounds.Top;
             if (hasProject)
-                DrawText(graphics, row.Project, project, palette.Text,
-                    new RectangleF(bounds.Left + 4, bounds.Top + 2, bounds.Width - 8, 21), false, false);
+            {
+                ThemeOrnaments.DrawGroupHeading(graphics, settings.Style,
+                    new RectangleF(bounds.Left + 3, bounds.Top + 1, 10, 19));
+                DrawText(graphics, group.Project, project, palette.Primary,
+                    new RectangleF(bounds.Left + 16, top, Math.Max(1, bounds.Width - 20), ProjectHeadingHeight), false, false);
+                top += ProjectHeadingHeight;
+            }
+            foreach (TaskDrawerRow row in group.Rows)
+            {
+                float height = hasProject ? ConversationHeight : PlainRowHeight;
+                DrawRecentTask(graphics, settings, row, palette, title,
+                    new RectangleF(bounds.Left, top, bounds.Width, height), hasProject);
+                top += height;
+            }
+        }
+
+        private static void DrawRecentTask(Graphics graphics, MonitorSettings settings, TaskDrawerRow row,
+            DrawerPalette palette, Font title, RectangleF bounds, bool hasProject)
+        {
             float inner = Math.Max(1, bounds.Width - 8);
             float numberWidth = inner * 0.45f;
-            float indent = hasProject ? 6 : 0;
-            float top = bounds.Top + (hasProject ? 22 : 0);
-            float height = hasProject ? bounds.Height - 24 : bounds.Height;
+            float indent = hasProject ? 10 : 0;
             DrawText(graphics, string.IsNullOrWhiteSpace(row.Title) ? T("TaskUntitled", settings) : row.Title,
-                title, palette.Text, new RectangleF(bounds.Left + 4 + indent, top,
-                    Math.Max(1, inner - numberWidth - 6 - indent), height), false, false);
+                title, palette.Text, new RectangleF(bounds.Left + 4 + indent, bounds.Top,
+                    Math.Max(1, inner - numberWidth - 6 - indent), bounds.Height), false, false);
             DrawValue(graphics, settings.Style, row.Tokens, palette.Token,
-                new RectangleF(bounds.Right - 4 - numberWidth, top, numberWidth, height), 11.5f, 2);
+                new RectangleF(bounds.Right - 4 - numberWidth, bounds.Top, numberWidth, bounds.Height), 11.5f, 2);
         }
 
         private static void DrawStatisticsToggle(Graphics graphics, MonitorSettings settings,
             DrawerPalette palette, Font title, RectangleF bounds, bool expanded)
         {
-            using (var divider = new Pen(palette.Divider, 0.7f))
-                graphics.DrawLine(divider, bounds.Left + 2, bounds.Top, bounds.Right - 2, bounds.Top);
+            ThemeOrnaments.DrawDivider(graphics, settings.Style,
+                bounds.Left + 2, bounds.Right - 2, bounds.Top, palette.Divider);
             DrawText(graphics, T("TaskDrawerStatistics", settings), title, palette.Text,
                 new RectangleF(bounds.Left + 4, bounds.Top + 1, Math.Max(1, bounds.Width - 30), bounds.Height - 1), false, false);
             float centerX = bounds.Right - 12;
@@ -427,12 +508,14 @@ namespace CodexRateMonitorNative
 
         private sealed class DrawerPalette
         {
-            public readonly Color Text, Muted, Primary, Token, Card, Row, Statistics, Divider, Highlight;
+            public readonly Color Text, Muted, Primary, Token, Card, Row, Statistics, Divider, Highlight, Attention, Completed;
             public DrawerPalette(StyleSettings style)
             {
                 Text = Solid(ColorTools.Parse(style.Text));
                 Muted = Solid(ColorTools.Parse(style.MutedText));
                 Primary = Solid(ColorTools.Parse(style.Primary));
+                Attention = Solid(ColorTools.Parse(style.Warning));
+                Completed = Solid(ColorTools.Parse(style.Secondary));
                 Token = Solid(StyleSettings.ResolveColor(style.TaskTokenText, style.Text));
                 Card = StyleSettings.ResolveColor(style.TaskCardBackground, style.CardBackground);
                 Row = StyleSettings.ResolveColor(style.TaskRowBackground, style.Track);

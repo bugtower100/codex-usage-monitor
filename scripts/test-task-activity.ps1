@@ -354,6 +354,136 @@ internal static class TaskActivityRegression
         finally { Directory.Delete(root, true); }
     }
 
+    private static string InputCall(string id, int second, string question)
+    {
+        return Record("response_item", D("type", "function_call", "name", "functions.request_user_input", "call_id", id,
+            "arguments", Json.Serialize(D("questions", new object[] { D("id", "choice", "header", "Choose", "question", question) }))), second);
+    }
+
+    private static string CallOutput(string id, int second)
+    { return Record("response_item", D("type", "function_call_output", "call_id", id, "output", "answered"), second); }
+
+    private static void PendingAttentionLifecycle()
+    {
+        var parser = new TaskLogParser("attention", true);
+        Feed(parser, Record("session_meta", D("id", "attention", "source", "vscode"), -10));
+        Feed(parser, Record("turn_context", D("collaboration_mode", D("mode", "default")), -5));
+        Feed(parser, Event("task_started", 0, "turn_id", "turn"));
+        Feed(parser, InputCall("first", 1, "Which option?\nKeep the change?"));
+        Check(parser.Activity.State == TaskActivityState.Running && parser.Activity.AttentionKind == "input"
+            && parser.Activity.AttentionBlocking == false && parser.Activity.AttentionDetail == "Which option? Keep the change?",
+            "A recorded Default-mode question must remain actionable without claiming the task stopped");
+        Feed(parser, Event("request_user_input", 2, "call_id", "second", "turn_id", "turn", "isBlocking", true,
+            "questions", new object[] { D("question", "Approve the second choice?") }));
+        Check(parser.Activity.State == TaskActivityState.WaitingForInput && parser.Activity.AttentionBlocking == true
+            && parser.Activity.AttentionDetail == "Approve the second choice?", "Parallel blocking question was not retained");
+        Feed(parser, CallOutput("unrelated", 3));
+        Feed(parser, Event("user_message", 4, "message", "An unrelated message"));
+        Feed(parser, Event("agent_reasoning", 5, "text", "Still thinking"));
+        Feed(parser, Tokens(6, 50, 40, 0, 10, 0));
+        Check(parser.Activity.State == TaskActivityState.WaitingForInput && parser.Activity.AttentionBlocking == true,
+            "Unrelated messages, reasoning, usage or tool results cleared an unresolved request");
+        Feed(parser, CallOutput("second", 7));
+        Check(parser.Activity.State == TaskActivityState.Running && parser.Activity.AttentionKind == "input"
+            && parser.Activity.AttentionBlocking == false && parser.Activity.AttentionDetail.StartsWith("Which option?"),
+            "Resolving one parallel request erased another or kept a nonblocking request paused");
+        Feed(parser, Event("request_user_input", 2, "call_id", "second", "turn_id", "turn", "isBlocking", true));
+        Check(parser.Activity.AttentionBlocking == false, "A replayed answered request reopened its blocking state");
+        Feed(parser, CallOutput("first", 8));
+        Feed(parser, InputCall("first", 1, "Replayed question"));
+        Check(parser.Activity.AttentionKind == "" && parser.Activity.State == TaskActivityState.Running,
+            "Completed input requests remained visible or replayed into attention");
+
+        Feed(parser, Event("exec_approval_request", 9, "call_id", "command", "turn_id", "old-turn", "reason", "Old request"));
+        Check(parser.Activity.AttentionKind == "", "An old turn's explicit approval changed the current turn");
+        Feed(parser, Event("exec_approval_request", 10, "call_id", "command", "turn_id", "turn", "reason", "Run the requested command"));
+        Check(parser.Activity.AttentionKind == "command-approval" && parser.Activity.AttentionDetail == "Run the requested command",
+            "An explicit command approval lost its semantic kind or short reason");
+        Feed(parser, Event("apply_patch_approval_request", 11, "call_id", "patch", "turn_id", "turn", "reason", "Write the selected file"));
+        Check(parser.Activity.AttentionKind == "file-approval", "Explicit file approval was not distinguished from command approval");
+        Feed(parser, Record("response_item", D("type", "custom_tool_call_output", "call_id", "patch", "output", "done"), 12));
+        Check(parser.Activity.AttentionKind == "command-approval", "A patch result erased a separate command approval");
+        Feed(parser, Event("exec_command_begin", 13, "call_id", "command", "turn_id", "turn"));
+        Check(parser.Activity.AttentionKind == "" && parser.Activity.State == TaskActivityState.Running,
+            "A matched execution-begin event failed to retire its completed approval");
+        Feed(parser, Record("response_item", D("type", "function_call", "name", "functions.exec_command", "call_id", "shell",
+            "arguments", "{\"sandbox_permissions\":\"require_escalated\"}"), 14));
+        Check(parser.Activity.AttentionKind == "", "Shell arguments were guessed to be a live human approval");
+        Feed(parser, Record("response_item", D("type", "function_call", "name", "permissions.request_permissions", "call_id", "permission",
+            "arguments", "{\"reason\":\"Access the selected folder\"}"), 15));
+        Check(parser.Activity.AttentionKind == "permissions" && !parser.Activity.AttentionBlocking.HasValue,
+            "A durable permission request was omitted or invented a definite blocking state");
+        Feed(parser, CallOutput("permission", 16));
+        Check(parser.Activity.AttentionKind == "", "Matching permission response did not clear its request");
+
+        Feed(parser, Event("request_user_input", 17, "call_id", "async", "turn_id", "turn", "isBlocking", false));
+        Feed(parser, Record("turn_context", D("collaboration_mode", D("mode", "plan")), 18));
+        Feed(parser, InputCall("async", 19, "Same request in a raw record"));
+        Check(parser.Activity.State == TaskActivityState.Running && parser.Activity.AttentionBlocking == false,
+            "An inferred mode overrode the same request's explicit nonblocking flag");
+        Feed(parser, Event("turn_completed", 20, "turn_id", "turn"));
+        Feed(parser, InputCall("late", 21, "Late replay"));
+        Check(parser.Activity.State == TaskActivityState.Completed && parser.Activity.AttentionKind == "",
+            "Completion did not clear attention or late records reopened a terminal turn");
+        Feed(parser, Event("task_started", 22, "turn_id", "new-turn"));
+        Feed(parser, InputCall("async", 23, "New turn can reuse a call identity"));
+        Check(parser.Activity.AttentionKind == "input" && parser.Activity.AttentionBlocking == true,
+            "A new turn inherited resolved request IDs or lost recorded Plan-mode blocking");
+        parser.MarkHistoryGap();
+        Check(parser.Activity.AttentionKind == "" && !parser.Activity.AttentionBlocking.HasValue,
+            "A history gap retained pending request details as current truth");
+
+        parser = new TaskLogParser("bounded-attention", true);
+        Feed(parser, Event("task_started", 0, "turn_id", "bounded"));
+        for (int i = 0; i < 17; i++) Feed(parser, InputCall("pending-" + i, i + 1, "Question " + i));
+        for (int i = 0; i < 16; i++) Feed(parser, CallOutput("pending-" + i, i + 30));
+        Check(parser.Activity.AttentionKind == "unknown" && parser.Activity.State == TaskActivityState.Running
+            && parser.Activity.AttentionBlocking == false,
+            "Request-cap overflow fabricated a definite remaining approval or silently reported complete certainty");
+        Feed(parser, Event("turn_completed", 50, "turn_id", "bounded"));
+        Check(parser.Activity.AttentionKind == "", "Turn completion did not clear bounded request uncertainty");
+        Feed(parser, Event("task_started", 51, "turn_id", "retired"));
+        for (int i = 0; i < 66; i++)
+        {
+            Feed(parser, InputCall("retired-" + i, 100 + i * 2, "A short question"));
+            Feed(parser, CallOutput("retired-" + i, 101 + i * 2));
+        }
+        Feed(parser, InputCall("retired-0", 100, "Old replay"));
+        Check(parser.Activity.AttentionKind == "", "Retired answered request replay escaped the bounded dedupe watermark");
+    }
+
+    private static void AttentionSelectionAndAging()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "codex-monitor-attention-test-" + Guid.NewGuid().ToString("N"));
+        string sessions = Path.Combine(root, "sessions"); Directory.CreateDirectory(sessions);
+        string waiting = Path.Combine(sessions, "waiting.jsonl");
+        File.WriteAllText(waiting, Record("session_meta", D("id", "waiting", "source", "vscode"), -30) + "\n"
+            + Record("turn_context", D("collaboration_mode", D("mode", "default")), -25) + "\n"
+            + Event("task_started", -20, "turn_id", "question-turn") + "\n" + InputCall("question", -19, "Your choice?") + "\n", Utf8);
+        File.WriteAllText(Path.Combine(sessions, "running.jsonl"), Record("session_meta", D("id", "running"), -10) + "\n"
+            + Event("task_started", -1, "turn_id", "running-turn") + "\n", Utf8);
+        try
+        {
+            using (var monitor = new TaskActivityMonitor(root, Now, TimeZoneInfo.Utc))
+            {
+                TaskActivitySnapshot first = monitor.ScanNow(Now);
+                Check(first.Current != null && first.Current.Id == "waiting" && first.Current.AttentionBlocking == false,
+                    "A newer unrelated running turn hid an explicit outstanding question");
+                TaskActivitySnapshot later = monitor.ScanNow(Now.AddMinutes(6));
+                Check(later.Current != null && later.Current.Id == "waiting" && later.Current.State == TaskActivityState.Running
+                    && later.Current.AttentionKind == "input", "An actual unresolved nonblocking request disappeared after an idle heuristic");
+                Append(waiting, CallOutput("question", 361) + "\n");
+                TaskActivitySnapshot answered = monitor.ScanNow(Now.AddSeconds(362));
+                Check(answered.Current != null && answered.Current.AttentionKind == "" && answered.Current.Id == "waiting",
+                    "An answered request failed to resume its ordinary running display");
+                TaskActivitySnapshot copy = answered.Clone(); copy.LiveStatusConnected = true; copy.LiveStatusIncomplete = true;
+                Check(!answered.LiveStatusConnected && !answered.LiveStatusIncomplete,
+                    "Snapshot status flags were not isolated by cloning");
+            }
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
     private static void WriteKnownTurn(string path, string id, string title, string project, int finish, long total)
     {
         string body = Record("session_meta", D("id", id, "cwd", project), finish - 4) + "\n"
@@ -465,7 +595,7 @@ internal static class TaskActivityRegression
         {
             ParserAndAccounting(); WaitingAndPlans(); FileTailingAndNotifications();
             TurnsAndCompletedAliases(); DrawerAndLiveCompletionBatch(); HistoricalCoverageAndCalendar();
-            MaximumConversationMetadata(); BoundedHistoryAndUnknowns();
+            MaximumConversationMetadata(); BoundedHistoryAndUnknowns(); PendingAttentionLifecycle(); AttentionSelectionAndAging();
             Console.WriteLine("PASS: " + checks.ToString(CultureInfo.InvariantCulture) + " task activity checks.");
             return 0;
         }
@@ -484,7 +614,7 @@ if ([string]::IsNullOrWhiteSpace($CompilerPath)) {
 if (-not $CompilerPath) { throw '.NET Framework compiler was not found.' }
 $compilerArgs = @('/nologo', '/target:exe', '/optimize+', "/out:$testExe", '/reference:System.dll',
     '/reference:System.Core.dll', '/reference:System.Web.Extensions.dll',
-    (Join-Path $repoRoot 'src\TaskActivityMonitor.cs'), $testSource)
+    (Join-Path $repoRoot 'src\TaskActivityMonitor.cs'), (Join-Path $repoRoot 'src\LiveTaskStatus.cs'), $testSource)
 if ($RuntimePath) { & $RuntimePath $CompilerPath '-sdk:4.8' @compilerArgs }
 else { & $CompilerPath @compilerArgs }
 if ($LASTEXITCODE -ne 0) { throw "Task activity regression compilation failed: $LASTEXITCODE" }

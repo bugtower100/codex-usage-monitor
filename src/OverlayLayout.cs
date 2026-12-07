@@ -7,6 +7,8 @@ namespace CodexRateMonitorNative
     // user scale and monitor DPI once to this complete composition.
     internal sealed class OverlayLayout
     {
+        internal const int BotanicalHeaderHeight = 24;
+
         public Size TotalSize { get; private set; }
         public RectangleF PanelBounds { get; private set; }
         public RectangleF StatusBounds { get; private set; }
@@ -23,6 +25,9 @@ namespace CodexRateMonitorNative
             usageCount = Math.Max(1, Math.Min(2, usageCount));
             OverlayLayoutSettings options = settings.Layout ?? new OverlayLayoutSettings();
             MascotSettings mascot = settings.Mascot ?? new MascotSettings();
+            int ornamentHeight = settings.Style != null &&
+                string.Equals(settings.Style.Ornament, "botanical", StringComparison.OrdinalIgnoreCase)
+                ? BotanicalHeaderHeight : 0;
             bool stacked = settings.DisplayLines == "2";
             int cardWidth = Dimension(options.StackedCardWidth, 246, 180, 640);
             int usageHeight = Dimension(options.UsageRowHeight, 33, 24, 100);
@@ -89,11 +94,15 @@ namespace CodexRateMonitorNative
 
             int totalWidth = Math.Max(panelWidth, imageWidth);
             float panelLeft = (totalWidth - panelWidth) / 2f;
+            // Reserve a separate ornament band inside the panel. Move every
+            // content and hit rectangle together; the mascot header stays put.
+            int contentTop = headerHeight + ornamentHeight;
             for (int index = 0; index < usageBounds.Length; index++)
-                usageBounds[index].Offset(panelLeft, headerHeight);
-            statusBounds.Offset(panelLeft, headerHeight);
-            if (hasCredits) creditsBounds.Offset(panelLeft, headerHeight);
-            if (!taskToggleBounds.IsEmpty) taskToggleBounds.Offset(panelLeft, headerHeight);
+                usageBounds[index].Offset(panelLeft, contentTop);
+            statusBounds.Offset(panelLeft, contentTop);
+            if (hasCredits) creditsBounds.Offset(panelLeft, contentTop);
+            if (!taskToggleBounds.IsEmpty) taskToggleBounds.Offset(panelLeft, contentTop);
+            panelHeight += ornamentHeight;
 
             RectangleF imageBounds = RectangleF.Empty;
             if (imageHeight > 0)

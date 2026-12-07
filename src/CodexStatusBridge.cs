@@ -1,0 +1,497 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Reflection;
+using System.Text;
+using System.Threading;
+using System.Web.Script.Serialization;
+
+namespace CodexRateMonitorBridge
+{
+    // Optional stdio relay. It never originates protocol messages or decisions.
+    internal static class Program
+    {
+        private const string ChildMarker = "CODEX_MONITOR_BRIDGE_CHILD";
+
+        public static int Main(string[] args)
+        {
+            if (args.Length == 1 && args[0] == "--monitor-bridge-help")
+            {
+                Console.WriteLine("Optional Codex stdio status bridge. Configure realCliPath in adjacent bridge.settings.json, or CODEX_MONITOR_REAL_CLI. See docs/real-time-status.zh-CN.md.");
+                return 0;
+            }
+            if (Environment.GetEnvironmentVariable(ChildMarker) == "1")
+            {
+                Console.Error.WriteLine("Codex monitor bridge: recursive executable configuration rejected.");
+                return 2;
+            }
+            Process child = null;
+            SnapshotPublisher publisher = null;
+            try
+            {
+                string executable = ResolveExecutable();
+                var start = new ProcessStartInfo(executable, JoinArguments(args));
+                start.UseShellExecute = false;
+                start.CreateNoWindow = true;
+                start.RedirectStandardInput = true;
+                start.RedirectStandardOutput = true;
+                start.RedirectStandardError = true;
+                start.EnvironmentVariables[ChildMarker] = "1";
+                child = Process.Start(start);
+                var state = new BridgeState();
+                bool observe = Array.IndexOf(args, "app-server") >= 0;
+                if (observe)
+                {
+                    publisher = new SnapshotPublisher(state, Path.Combine(
+                        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                        "CodexRateMonitor", "bridge"));
+                    state.Changed = publisher.Signal;
+                    publisher.Start();
+                }
+                Process running = child;
+                Action closeInput = delegate { try { running.StandardInput.Close(); } catch { } };
+                Action brokenConsumer = delegate
+                {
+                    closeInput();
+                    try { if (!running.HasExited) running.Kill(); } catch { }
+                };
+                var stdin = StartPump(Console.OpenStandardInput(), child.StandardInput.BaseStream,
+                    observe ? new LineObserver(state.ObserveClient, state.MarkIncomplete) : null, closeInput, closeInput);
+                var stdout = StartPump(child.StandardOutput.BaseStream, Console.OpenStandardOutput(),
+                    observe ? new LineObserver(state.ObserveServer, state.MarkIncomplete) : null, null, brokenConsumer);
+                var stderr = StartPump(child.StandardError.BaseStream, Console.OpenStandardError(), null, null, brokenConsumer);
+                // All three directions drain concurrently. Never wait on stdin:
+                // VS Code can keep its pipe open after the child has exited.
+                child.WaitForExit();
+                stdout.Join();
+                stderr.Join();
+                GC.KeepAlive(stdin);
+                return child.ExitCode;
+            }
+            catch (Exception error)
+            {
+                Console.Error.WriteLine("Codex monitor bridge could not start or relay the configured native CLI (" +
+                    error.GetType().Name + "). Check bridge.settings.json and the integration guide.");
+                if (child != null) try { if (!child.HasExited) child.Kill(); } catch { }
+                return 2;
+            }
+            finally
+            {
+                if (publisher != null) publisher.Dispose();
+                if (child != null) child.Dispose();
+            }
+        }
+
+        private static Thread StartPump(Stream input, Stream output, LineObserver observer, Action ended, Action failed)
+        {
+            var thread = new Thread(delegate()
+            {
+                try { Pump(input, output, observer); }
+                catch (IOException) { if (failed != null) failed(); }
+                catch (ObjectDisposedException) { if (failed != null) failed(); }
+                finally { if (ended != null) ended(); }
+            });
+            thread.IsBackground = true;
+            thread.Start();
+            return thread;
+        }
+
+        internal static void Pump(Stream input, Stream output, LineObserver observer)
+        {
+            var buffer = new byte[8192];
+            int count;
+            while ((count = input.Read(buffer, 0, buffer.Length)) > 0)
+            {
+                // Observe complete frames before delivering their last bytes.
+                // Otherwise an immediate client response can overtake a server
+                // request and leave a stale pending record. This bounded step
+                // performs no disk I/O and cannot change the forwarded bytes.
+                if (observer != null) observer.Push(buffer, 0, count);
+                output.Write(buffer, 0, count);
+                output.Flush();
+            }
+        }
+
+        private static string ResolveExecutable()
+        {
+            string path = Environment.GetEnvironmentVariable("CODEX_MONITOR_REAL_CLI");
+            string self = Path.GetFullPath(Assembly.GetExecutingAssembly().Location);
+            if (string.IsNullOrWhiteSpace(path))
+            {
+                string config = Path.Combine(Path.GetDirectoryName(self), "bridge.settings.json");
+                if (!File.Exists(config) || new FileInfo(config).Length > 8192)
+                    throw new InvalidOperationException("Missing or oversized bridge configuration.");
+                var json = new JavaScriptSerializer { MaxJsonLength = 8192, RecursionLimit = 8 };
+                var values = json.DeserializeObject(File.ReadAllText(config, Encoding.UTF8)) as Dictionary<string, object>;
+                object value;
+                path = values != null && values.TryGetValue("realCliPath", out value) ? value as string : null;
+            }
+            if (string.IsNullOrWhiteSpace(path) || !Path.IsPathRooted(path))
+                throw new InvalidOperationException("An absolute native executable path is required.");
+            path = Path.GetFullPath(path);
+            if (!string.Equals(Path.GetExtension(path), ".exe", StringComparison.OrdinalIgnoreCase) ||
+                !File.Exists(path) || string.Equals(path, self, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Invalid or recursive native executable path.");
+            return path;
+        }
+
+        internal static string JoinArguments(string[] args)
+        {
+            var joined = new StringBuilder();
+            foreach (string value in args)
+            {
+                if (joined.Length > 0) joined.Append(' ');
+                joined.Append(QuoteArgument(value ?? ""));
+            }
+            return joined.ToString();
+        }
+
+        internal static string QuoteArgument(string value)
+        {
+            var result = new StringBuilder("\"");
+            int slashes = 0;
+            foreach (char ch in value)
+            {
+                if (ch == '\\') { slashes++; continue; }
+                if (ch == '"')
+                {
+                    result.Append('\\', slashes * 2 + 1).Append(ch);
+                    slashes = 0;
+                    continue;
+                }
+                result.Append('\\', slashes).Append(ch);
+                slashes = 0;
+            }
+            return result.Append('\\', slashes * 2).Append('"').ToString();
+        }
+    }
+
+    internal sealed class LineObserver
+    {
+        internal const int MaximumLineBytes = 64 * 1024;
+        private readonly byte[] line = new byte[MaximumLineBytes];
+        private readonly Action<string> receive;
+        private readonly Action incomplete;
+        private readonly Encoding utf8 = new UTF8Encoding(false, true);
+        private int length;
+        private bool discarded;
+
+        internal LineObserver(Action<string> receive, Action incomplete)
+        { this.receive = receive; this.incomplete = incomplete; }
+
+        internal void Push(byte[] bytes, int offset, int count)
+        {
+            for (int index = offset; index < offset + count; index++)
+            {
+                if (bytes[index] == 10)
+                {
+                    if (!discarded && length > 0)
+                    {
+                        try { receive(utf8.GetString(line, 0, length)); }
+                        catch { incomplete(); }
+                    }
+                    length = 0;
+                    discarded = false;
+                }
+                else if (!discarded)
+                {
+                    if (length == line.Length)
+                    {
+                        length = 0;
+                        discarded = true;
+                        incomplete();
+                    }
+                    else line[length++] = bytes[index];
+                }
+            }
+        }
+    }
+
+    internal sealed class BridgeState
+    {
+        private readonly object gate = new object();
+        private readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = 65536, RecursionLimit = 32 };
+        private readonly List<Dictionary<string, object>> requests = new List<Dictionary<string, object>>();
+        private readonly List<Dictionary<string, object>> threads = new List<Dictionary<string, object>>();
+        private bool incomplete;
+        internal Action Changed;
+
+        internal void MarkIncomplete()
+        {
+            bool changed;
+            lock (gate) { changed = !incomplete; incomplete = true; }
+            if (changed && Changed != null) Changed();
+        }
+
+        internal void ObserveClient(string line)
+        {
+            bool changed = false;
+            lock (gate)
+            {
+                try
+                {
+                    var message = json.DeserializeObject(line) as Dictionary<string, object>;
+                    if (message == null || message.ContainsKey("method") ||
+                        (!message.ContainsKey("result") && !message.ContainsKey("error"))) return;
+                    string id = RequestId(Value(message, "id"));
+                    if (id != null) changed = RemoveRequest(id);
+                }
+                catch { changed = !incomplete; incomplete = true; }
+            }
+            if (changed && Changed != null) Changed();
+        }
+
+        internal void ObserveServer(string line)
+        {
+            bool changed = false;
+            lock (gate)
+            {
+                try
+                {
+                    var message = json.DeserializeObject(line) as Dictionary<string, object>;
+                    if (message == null) return;
+                    string method = Value(message, "method") as string;
+                    var parameters = Value(message, "params") as Dictionary<string, object>;
+                    if (parameters == null) return;
+                    string thread = Identifier(Value(parameters, "threadId"));
+                    if (thread.Length == 0) return;
+                    string turn = Identifier(Value(parameters, "turnId"));
+                    string kind = Kind(method);
+                    if (kind == "command-approval" && Value(parameters, "networkApprovalContext") != null)
+                        kind = "permissions";
+                    if (kind != null)
+                    {
+                        string id = RequestId(Value(message, "id"));
+                        if (id == null) { changed = !incomplete; incomplete = true; }
+                        else
+                        {
+                            Dictionary<string, object> known = Find(threads, "threadId", thread);
+                            if (turn.Length == 0 && known != null) turn = (string)known["turnId"];
+                            SetThread(thread, turn, "running");
+                            string item = Identifier(Value(parameters, "itemId"));
+                            Dictionary<string, object> previous = Find(requests, "id", id);
+                            string observed = DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture);
+                            if (previous != null && (string)previous["threadId"] == thread &&
+                                (string)previous["kind"] == kind && (string)previous["itemId"] == item &&
+                                ((string)previous["turnId"] == turn || (string)previous["turnId"] == "" || turn == ""))
+                                observed = (string)previous["observedUtc"];
+                            var request = new Dictionary<string, object> {
+                                { "id", id }, { "threadId", thread }, { "turnId", turn },
+                                { "itemId", item }, { "kind", kind }, { "observedUtc", observed },
+                                { "isBlocking", Value(parameters, "isBlocking") is bool ? Value(parameters, "isBlocking") : null }
+                            };
+                            RemoveRequest(id);
+                            if (requests.Count == 64) { requests.RemoveAt(0); incomplete = true; }
+                            requests.Add(request);
+                            changed = true;
+                        }
+                    }
+                    else if (method == "serverRequest/resolved")
+                    {
+                        string id = RequestId(Value(parameters, "requestId"));
+                        if (id != null) changed = requests.RemoveAll(r => (string)r["id"] == id &&
+                            (string)r["threadId"] == thread) > 0;
+                    }
+                    else if (method == "turn/started" || method == "turn/completed")
+                    {
+                        var turnObject = Value(parameters, "turn") as Dictionary<string, object>;
+                        if (turn.Length == 0 && turnObject != null) turn = Identifier(Value(turnObject, "id"));
+                        Dictionary<string, object> known = Find(threads, "threadId", thread);
+                        if (method == "turn/started" || known == null || turn.Length == 0 ||
+                            (string)known["turnId"] == "" || (string)known["turnId"] == turn)
+                            SetThread(thread, turn, method == "turn/started" ? "running" : "idle");
+                        if (method == "turn/completed" && turn.Length > 0)
+                            requests.RemoveAll(r => (string)r["threadId"] == thread && (string)r["turnId"] == turn);
+                        changed = true;
+                    }
+                    else if (method == "thread/closed")
+                    {
+                        requests.RemoveAll(r => (string)r["threadId"] == thread);
+                        SetThread(thread, turn, "idle");
+                        changed = true;
+                    }
+                    else if (method == "thread/status/changed")
+                    {
+                        var status = Value(parameters, "status") as Dictionary<string, object>;
+                        string type = status == null ? null : Value(status, "type") as string;
+                        string state = type == "active" ? "running" : type == "idle" || type == "notLoaded" ? "idle" : "unknown";
+                        Dictionary<string, object> known = Find(threads, "threadId", thread);
+                        if (turn.Length == 0 && known != null) turn = (string)known["turnId"];
+                        SetThread(thread, turn, state);
+                        // Non-blocking user-input requests can coexist with an
+                        // active/idle status. Only exact resolution clears them.
+                        changed = true;
+                    }
+                }
+                catch { changed = !incomplete; incomplete = true; }
+            }
+            if (changed && Changed != null) Changed();
+        }
+
+        private void SetThread(string thread, string turn, string status)
+        {
+            Dictionary<string, object> known = Find(threads, "threadId", thread);
+            if (known != null) threads.Remove(known);
+            if (threads.Count == 32) { threads.RemoveAt(0); incomplete = true; }
+            threads.Add(new Dictionary<string, object> { { "threadId", thread }, { "turnId", turn }, { "status", status } });
+        }
+
+        private bool RemoveRequest(string id)
+        { return requests.RemoveAll(r => (string)r["id"] == id) > 0; }
+
+        private static Dictionary<string, object> Find(List<Dictionary<string, object>> items, string key, string id)
+        { return items.Find(item => (string)item[key] == id); }
+
+        private static string Kind(string method)
+        {
+            switch (method)
+            {
+                case "item/commandExecution/requestApproval": return "command-approval";
+                case "item/fileChange/requestApproval": return "file-approval";
+                case "item/permissions/requestApproval": return "permissions";
+                case "item/tool/requestUserInput":
+                case "tool/requestUserInput": return "input";
+                case "mcpServer/elicitation/request": return "external";
+                default: return null;
+            }
+        }
+
+        private static object Value(Dictionary<string, object> value, string key)
+        { object result; return value != null && value.TryGetValue(key, out result) ? result : null; }
+
+        internal static string RequestId(object value)
+        {
+            if (value is int || value is long)
+                return "n:" + Convert.ToString(value, CultureInfo.InvariantCulture);
+            string text = value as string;
+            if (string.IsNullOrEmpty(text) || text.Length > 158 || Identifier(text).Length == 0) return null;
+            return "s:" + text;
+        }
+
+        private static string Identifier(object value)
+        {
+            string text = value as string;
+            if (string.IsNullOrEmpty(text) || text.Length > 160) return "";
+            foreach (char ch in text)
+                if (!(ch >= 'a' && ch <= 'z') && !(ch >= 'A' && ch <= 'Z') && !(ch >= '0' && ch <= '9') &&
+                    ch != '-' && ch != '_' && ch != '.' && ch != ':' && ch != '/' && ch != '+') return "";
+            return text;
+        }
+
+        internal string Snapshot(int pid, long startTicks)
+        {
+            lock (gate)
+            {
+                return json.Serialize(new Dictionary<string, object> {
+                    { "version", 1 }, { "processId", pid }, { "processStartUtcTicks", startTicks },
+                    { "updatedUtc", DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture) },
+                    { "incomplete", incomplete }, { "requests", requests }, { "threads", threads }
+                });
+            }
+        }
+    }
+
+    internal sealed class SnapshotPublisher : IDisposable
+    {
+        private readonly BridgeState state;
+        private readonly string directory;
+        private readonly int pid;
+        private readonly long startTicks;
+        private readonly AutoResetEvent changed = new AutoResetEvent(false);
+        private readonly Thread writer;
+        private volatile bool stopped;
+        private int disposed;
+        private int writeFailures;
+
+        internal int WriteFailures { get { return Interlocked.CompareExchange(ref writeFailures, 0, 0); } }
+
+        internal SnapshotPublisher(BridgeState state, string directory)
+        {
+            this.state = state; this.directory = directory;
+            using (Process process = Process.GetCurrentProcess())
+            { pid = process.Id; startTicks = process.StartTime.ToUniversalTime().Ticks; }
+            writer = new Thread(WriteSnapshots) { IsBackground = true };
+        }
+
+        internal void Start() { writer.Start(); Signal(); }
+        internal void Signal() { if (!stopped) try { changed.Set(); } catch (ObjectDisposedException) { } }
+
+        private void WriteSnapshots()
+        {
+            string name = pid.ToString(CultureInfo.InvariantCulture) + "-" + startTicks.ToString(CultureInfo.InvariantCulture);
+            string file = Path.Combine(directory, name + ".json"), temp = Path.Combine(directory, name + ".tmp");
+            try
+            {
+                Directory.CreateDirectory(directory);
+                if (!CleanAndCheckCapacity(directory)) return;
+                int retryDelay = 0;
+                while (!stopped)
+                {
+                    changed.WaitOne(retryDelay == 0 ? Timeout.Infinite : retryDelay);
+                    if (stopped) break;
+                    try
+                    {
+                        byte[] bytes = new UTF8Encoding(false).GetBytes(state.Snapshot(pid, startTicks));
+                        if (bytes.Length > 65536) { state.MarkIncomplete(); Delete(file); continue; }
+                        File.WriteAllBytes(temp, bytes);
+                        if (File.Exists(file)) File.Replace(temp, file, null);
+                        else File.Move(temp, file);
+                        retryDelay = 0;
+                    }
+                    // Retain the last atomic snapshot on a transient write or
+                    // replace failure. Removing it would make live reminders
+                    // disappear and reappear while the process is still valid.
+                    catch
+                    {
+                        Delete(temp);
+                        Interlocked.Increment(ref writeFailures);
+                        // Retry a temporary sharing/profile failure even if no
+                        // new protocol event follows the user's last response.
+                        // Successful/idle publishers never wake periodically.
+                        retryDelay = retryDelay == 0 ? 250 : Math.Min(2000, retryDelay * 2);
+                    }
+                }
+            }
+            catch { }
+            finally { Delete(temp); Delete(file); }
+        }
+
+        private static bool CleanAndCheckCapacity(string directory)
+        {
+            int live = 0, visited = 0;
+            foreach (string file in Directory.EnumerateFiles(directory))
+            {
+                if (++visited > 128) return false;
+                string extension = Path.GetExtension(file);
+                if (extension != ".json" && extension != ".tmp") continue;
+                string[] identity = Path.GetFileNameWithoutExtension(file).Split('-');
+                int otherPid; long otherStart;
+                if (identity.Length != 2 || !int.TryParse(identity[0], out otherPid) ||
+                    !long.TryParse(identity[1], out otherStart)) continue;
+                bool alive = false;
+                try
+                {
+                    using (Process process = Process.GetProcessById(otherPid))
+                        alive = !process.HasExited && process.StartTime.ToUniversalTime().Ticks == otherStart;
+                }
+                catch { }
+                if (!alive) Delete(file);
+                else if (extension == ".json" && ++live >= 32) return false;
+            }
+            return true;
+        }
+
+        private static void Delete(string path) { try { File.Delete(path); } catch { } }
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref disposed, 1) != 0) return;
+            stopped = true;
+            changed.Set();
+            // A redirected/unavailable profile must never delay protocol exit.
+            if (writer.Join(250)) changed.Dispose();
+        }
+    }
+}

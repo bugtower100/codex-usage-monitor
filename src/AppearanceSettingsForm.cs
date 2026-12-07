@@ -952,9 +952,9 @@ namespace CodexRateMonitorNative
             var import = CreateSecondaryButton(I18n.T("ImportThemeCss"));
             import.Click += delegate { ImportThemeCss(); };
             presets.Controls.Add(import);
-            var autumn = CreateSecondaryButton(I18n.T("AutumnPreset"));
-            autumn.Click += delegate { ApplyAutumnPreset(); };
-            presets.Controls.Add(autumn);
+            var defaultPreset = CreateSecondaryButton(I18n.T("DefaultPreset"));
+            defaultPreset.Click += delegate { ApplyDefaultPreset(); };
+            presets.Controls.Add(defaultPreset);
             var dark = CreateSecondaryButton(I18n.T("DarkPreset"));
             dark.Click += delegate { ApplyPreset(true); };
             presets.Controls.Add(dark);
@@ -1315,6 +1315,9 @@ namespace CodexRateMonitorNative
             if (dark)
             {
                 working.Style.ResetSurfaceColors();
+                working.Style.HeadingFontFamily = "";
+                working.Style.HeadingFontWeight = 700;
+                working.Style.Ornament = "none";
                 working.Style.Backdrop = "none";
                 working.Style.Background = "#1E293B";
                 working.Style.CardBackground = "#273449";
@@ -1331,36 +1334,15 @@ namespace CodexRateMonitorNative
             }
             else
             {
-                ApplyAutumnPreset();
+                ApplyDefaultPreset();
                 return;
             }
             LoadControls();
         }
 
-        private void ApplyAutumnPreset()
+        private void ApplyDefaultPreset()
         {
-            working.Style.Backdrop = "none";
-            working.Style.BackdropTint = "#F5D89A30";
-            working.Style.Opacity = 1;
-            working.Style.CornerRadius = 12;
-            working.Style.Background = "#F7E6C9B0";
-            working.Style.CardBackground = "#FFF1D870";
-            working.Style.Border = "#C7A06470";
-            working.Style.Text = "#30291F";
-            working.Style.MutedText = "#3C3327";
-            working.Style.Track = "#9A794329";
-            working.Style.Primary = "#7A5833";
-            working.Style.Secondary = "#65704A";
-            working.Style.Warning = "#8B410B";
-            working.Style.Danger = "#A13E34";
-            working.Style.BackgroundEnd = "#F4E0BFB0";
-            working.Style.CardBackgroundEnd = "#FFF1D848";
-            working.Style.TaskCardBackground = "#FFF1D866";
-            working.Style.TaskRowBackground = "#9A79431A";
-            working.Style.StatisticsBackground = "#FFF1D858";
-            working.Style.TaskTokenText = "#30291F";
-            working.Style.Divider = "#9A794340";
-            working.Style.SurfaceHighlight = "#FFFDF36B";
+            working.Style.ApplyDefaultTheme();
             working.Countdown.WeeklyColor = "#76380E";
             working.Countdown.CreditsColor = "#64201E";
             working.Layout.StackedCardWidth = 280;

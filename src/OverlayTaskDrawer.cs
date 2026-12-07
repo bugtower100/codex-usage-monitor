@@ -58,7 +58,9 @@ namespace CodexRateMonitorNative
             taskDrawerView = value;
             taskSummary = value == null ? I18n.T("TasksLoading") :
                 string.IsNullOrEmpty(value.CurrentStatus) ? value.CurrentTitle : value.CurrentStatus;
-            if (value != null && !string.IsNullOrEmpty(value.CurrentTokens) && value.CurrentTokens != "—")
+            if (value != null && value.NoticeKind != TaskNoticeKind.None)
+                taskSummary = value.NoticeTitle;
+            else if (value != null && !string.IsNullOrEmpty(value.CurrentTokens) && value.CurrentTokens != "—")
                 taskSummary += " · " + value.CurrentTokens + " Token";
             if (taskPanelExpanded)
             {
@@ -74,16 +76,22 @@ namespace CodexRateMonitorNative
             if (view == null) return "loading";
             var key = new StringBuilder();
             foreach (string value in new[] { view.CurrentProject, view.CurrentTitle, view.CurrentStatus, view.CurrentTokens,
-                view.WeekTokens, view.MonthTokens, view.MaxTokens, view.MaxTaskTitle, view.StatisticsNote })
+                view.WeekTokens, view.MonthTokens, view.MaxTokens, view.MaxTaskTitle, view.StatisticsNote,
+                view.NoticeKind.ToString(), view.NoticeTitle, view.NoticeDetail })
                 AppendDrawerKey(key, value);
             if (view.Recent != null)
-                for (int index = 0; index < Math.Min(5, view.Recent.Count); index++)
+            {
+                int count = 0;
+                foreach (TaskDrawerRow row in view.Recent)
                 {
-                    TaskDrawerRow row = view.Recent[index];
-                    AppendDrawerKey(key, row == null ? null : row.Project);
-                    AppendDrawerKey(key, row == null ? null : row.Title);
-                    AppendDrawerKey(key, row == null ? null : row.Tokens);
+                    if (row == null) continue;
+                    AppendDrawerKey(key, row.Project);
+                    AppendDrawerKey(key, row.ProjectKey);
+                    AppendDrawerKey(key, row.Title);
+                    AppendDrawerKey(key, row.Tokens);
+                    if (++count == 5) break;
                 }
+            }
             return key.ToString();
         }
 
@@ -269,7 +277,7 @@ namespace CodexRateMonitorNative
                 using (Graphics graphics = Graphics.FromImage(bitmap))
                 {
                     TaskToggleRenderer.Paint(graphics, SurfaceSettings, snapshot, resetCredits, overlayDpi,
-                        taskSummary, taskPanelExpanded);
+                        taskSummary, taskPanelExpanded, taskDrawerView == null ? TaskNoticeKind.None : taskDrawerView.NoticeKind);
                     if (!drawer.IsEmpty)
                     {
                         float scale = OverlayRenderer.GetScale(SurfaceSettings, overlayDpi);

@@ -205,6 +205,80 @@ internal static class CustomizationRegression
         Check((string)Get(mascot, "Alignment") == "center", "Invalid image alignment fallback");
     }
 
+    private static void HeadingAndOrnament()
+    {
+        object fresh = Settings();
+        object style = Get(fresh, "Style");
+        Check((string)Get(style, "HeadingFontFamily") == "LXGW WenKai Lite Medium" &&
+            (string)Get(style, "Ornament") == "botanical", "Fresh default lost its heading or botanical style");
+        object bare = Create("StyleSettings");
+        Check((string)Get(bare, "HeadingFontFamily") == "" && (string)Get(bare, "Ornament") == "none",
+            "A bare style must preserve legacy undecorated font inheritance");
+        object legacy = Static(settingsType, "Parse", "{\"Style\":{\"FontFamily\":\"Legacy face\",\"Background\":\"#22334480\"}}");
+        object legacyStyle = Get(legacy, "Style");
+        Check((string)Get(legacyStyle, "HeadingFontFamily") == "" && (string)Get(legacyStyle, "Ornament") == "none" &&
+            (string)Get(legacyStyle, "FontFamily") == "Legacy face", "Old custom JSON acquired a font or ornament override");
+        string before = Json.Serialize(legacy);
+        object decorated = Import(":root { --heading-font-family: \"Georgia\"; --ornament: BoTaNiCaL; }", legacy);
+        Check((string)Get(Get(decorated, "Style"), "HeadingFontFamily") == "Georgia" &&
+            (string)Get(Get(decorated, "Style"), "Ornament") == "botanical", "Explicit heading/ornament import failed");
+        Unchanged(before, legacy, "Heading import changed its basis");
+        Check(Export(Call(decorated, "Clone")) == Export(decorated), "Clone lost the heading or ornament");
+        Check(Export(Import(Export(decorated), fresh)) == Export(decorated), "Heading/ornament CSS round trip failed");
+        Check(Export(Static(settingsType, "Parse", Json.Serialize(decorated))) == Export(decorated),
+            "Heading/ornament JSON round trip failed");
+        object reset = Import(":root { --heading-font-family: INHERIT; --ornament: none; }", decorated);
+        Check((string)Get(Get(reset, "Style"), "HeadingFontFamily") == "" &&
+            (string)Get(Get(reset, "Style"), "Ornament") == "none" &&
+            Export(reset).Contains("--heading-font-family: inherit;"), "Explicit font/ornament reset failed");
+        foreach (string invalid in new[] { ":root { --ornament: vine; }", ":root { --ornament: url(test); }",
+            ":root { --heading-font-family: \"\"; }", ":root { --heading-font-family: serif, sans-serif; }" })
+            InvalidCss(invalid, decorated);
+        Set(style, "HeadingFontFamily", new string('x', 129)); Set(style, "Ornament", "invalid"); Call(style, "Normalize");
+        Check((string)Get(style, "HeadingFontFamily") == "" && (string)Get(style, "Ornament") == "none",
+            "Malformed persisted decoration did not fall back safely");
+    }
+
+    private static void HeadingWeight()
+    {
+        object basis = Settings();
+        Check((int)Get(Get(basis, "Style"), "HeadingFontWeight") == 400 &&
+            (int)Get(Create("StyleSettings"), "HeadingFontWeight") == 700, "Default/native heading weight or legacy bold fallback changed");
+        object legacy = Static(settingsType, "Parse", "{\"Style\":{\"FontFamily\":\"Legacy body\",\"HeadingFontFamily\":\"Legacy heading\"}}");
+        Check((int)Get(Get(legacy, "Style"), "HeadingFontWeight") == 700,
+            "Old JSON with an explicit heading face lost its existing bold weight");
+        string before = Json.Serialize(basis);
+        string[] inputs = { "normal", "400", "bold", "700", "NoRmAl", "BOLD" };
+        int[] weights = { 400, 400, 700, 700, 400, 700 };
+        for (int index = 0; index < inputs.Length; index++)
+        {
+            object imported = Import(":root { --heading-font-weight: " + inputs[index] + "; }", basis);
+            Check((int)Get(Get(imported, "Style"), "HeadingFontWeight") == weights[index],
+                "Heading weight import failed: " + inputs[index]);
+            Check(Export(imported).Contains("--heading-font-weight: " + weights[index] + ";"),
+                "Heading weight export is not canonical: " + inputs[index]);
+        }
+        Unchanged(before, basis, "Heading weight import changed its basis");
+        object normal = Import(":root { --heading-font-family: \"Georgia\"; --heading-font-weight: normal; }", legacy);
+        Check(Export(Call(normal, "Clone")) == Export(normal), "Clone lost the native heading weight");
+        Check(Export(Import(Export(normal), basis)) == Export(normal), "Heading weight CSS round trip failed");
+        Check(Export(Static(settingsType, "Parse", Json.Serialize(normal))) == Export(normal),
+            "Heading weight JSON round trip failed");
+        object inherited = Import(":root { --heading-font-family: inherit; --heading-font-weight: 400; }", legacy);
+        Check((string)Get(Get(inherited, "Style"), "HeadingFontFamily") == "" &&
+            (string)Get(Get(inherited, "Style"), "FontFamily") == "Legacy body",
+            "Heading weight materialized an inherited face or changed the body font");
+        foreach (string invalid in new[] { "500", "400px", "400.0", "inherit", "italic", "var(--font-weight)" })
+            InvalidCss(":root { --background: #123456; --heading-font-weight: " + invalid + "; }", normal);
+        object style = Get(normal, "Style");
+        foreach (int weight in new[] { 400, 700, 0, -400, 500, 900 })
+        {
+            Set(style, "HeadingFontWeight", weight); Call(style, "Normalize");
+            Check((int)Get(style, "HeadingFontWeight") == (weight == 400 ? 400 : 700),
+                "Persisted heading weight did not normalize safely: " + weight);
+        }
+    }
+
     private static void ComponentColors()
     {
         string[] properties = { "BackgroundEnd", "CardBackgroundEnd", "TaskCardBackground", "TaskRowBackground",
@@ -300,7 +374,7 @@ internal static class CustomizationRegression
     {
         object options = Get(Settings(), "Countdown");
         Check(SameColor(Weekly(Window(Now.AddHours(8).AddSeconds(1)), options), Normal), "Weekly warning started before eight-hour boundary");
-        Check(SameColor(Weekly(Window(Now.AddHours(8)), options), Color.FromArgb(0x93, 0x60, 0x0E)), "Weekly warning missed exact eight-hour boundary or the readable default color");
+        Check(SameColor(Weekly(Window(Now.AddHours(8)), options), Color.FromArgb(0x76, 0x38, 0x0E)), "Weekly warning missed exact eight-hour boundary or the readable default color");
         Check(!SameColor(Weekly(Window(Now.AddSeconds(-1)), options), Normal), "Past weekly deadline lost warning");
         Check(SameColor(Weekly(null, options), Normal), "Unknown weekly window is highlighted");
         object invalid = Window(Now); Set(invalid, "ResetsAt", null);
@@ -308,7 +382,7 @@ internal static class CustomizationRegression
         Set(invalid, "ResetsAt", Int64.MaxValue);
         Check(SameColor(Weekly(invalid, options), Normal), "Out-of-range weekly timestamp is highlighted");
         Check(SameColor(Credit(Now.AddHours(24).AddSeconds(1).UtcDateTime, options), Normal), "Credit warning started before 24-hour boundary");
-        Check(SameColor(Credit(Now.AddHours(24).UtcDateTime, options), Color.FromArgb(0x80, 0x23, 0x1B)), "Credit warning missed exact 24-hour boundary or the readable default color");
+        Check(SameColor(Credit(Now.AddHours(24).UtcDateTime, options), Color.FromArgb(0x64, 0x20, 0x1E)), "Credit warning missed exact 24-hour boundary or the readable default color");
         Check(!SameColor(Credit(Now.AddSeconds(-1).UtcDateTime, options), Normal), "Expired credit lost warning");
         Check(SameColor(Credit(null, options), Normal) && SameColor(Credit(DateTime.MinValue, options), Normal), "Unknown credit expiry is highlighted");
         DateTime local = Now.AddHours(23).LocalDateTime;
@@ -337,6 +411,7 @@ internal static class CustomizationRegression
         foreach (double height in new[] { 22d, 33d, 36d, 60d })
         {
             object settings = Settings(); Set(settings, "DisplayLines", lines);
+            Set(Get(settings, "Style"), "Ornament", "none"); // Preserve original undecorated geometry.
             Set(Get(settings, "Layout"), "CreditsRowHeight", height);
             object layout = Layout(settings, windows, credits, Size.Empty);
             int expectedWidth = lines == "2" ? 252 : (windows + (credits ? 1 : 0)) * 232 + 6;
@@ -353,6 +428,7 @@ internal static class CustomizationRegression
         }
 
         object withImage = Settings(); Set(withImage, "DisplayLines", "2");
+        Set(Get(withImage, "Style"), "Ornament", "none");
         object mascot = Get(withImage, "Mascot"); Set(mascot, "Enabled", true);
         Set(mascot, "Height", 80d); Set(mascot, "MaxWidth", 160d); Set(mascot, "Gap", 7d);
         foreach (string alignment in new[] { "left", "center", "right" })
@@ -373,6 +449,53 @@ internal static class CustomizationRegression
         Equal(((RectangleF)Get(wide, "PanelBounds")).Left, 74, "Panel is not centered under wide image");
     }
 
+    private static void BotanicalLayouts()
+    {
+        foreach (string lines in new[] { "1", "2" })
+        foreach (string mode in new[] { "desktop", "attach" })
+        foreach (bool withImage in new[] { false, true })
+        {
+            object settings = Settings(); Set(settings, "DisplayLines", lines); Set(settings, "OverlayMode", mode);
+            Set(Get(settings, "Tasks"), "Enabled", true);
+            Set(Get(settings, "Style"), "Ornament", "none");
+            object mascot = Get(settings, "Mascot"); Set(mascot, "Enabled", withImage);
+            Set(mascot, "Height", 80d); Set(mascot, "MaxWidth", 400d); Set(mascot, "Gap", 7d);
+            Size source = withImage ? new Size(400, 100) : Size.Empty;
+            object plain = Layout(settings, 2, true, source);
+            Set(Get(settings, "Style"), "Ornament", "botanical");
+            object decorated = Layout(settings, 2, true, source);
+            Size beforeSize = (Size)Get(plain, "TotalSize"), afterSize = (Size)Get(decorated, "TotalSize");
+            Check(afterSize == new Size(beforeSize.Width, beforeSize.Height + 24),
+                "Botanical band must add exactly 24 logical pixels once, without changing width");
+            RectangleF beforePanel = (RectangleF)Get(plain, "PanelBounds"), panel = (RectangleF)Get(decorated, "PanelBounds");
+            Check(panel.Location == beforePanel.Location && panel.Width == beforePanel.Width && panel.Height == beforePanel.Height + 24,
+                "Ornament moved the panel or changed its horizontal geometry");
+            Check((RectangleF)Get(plain, "MascotBounds") == (RectangleF)Get(decorated, "MascotBounds"),
+                "Ornament changed the mascot size, alignment or image header");
+            RectangleF[] beforeRows = (RectangleF[])Get(plain, "UsageBounds");
+            RectangleF[] rows = (RectangleF[])Get(decorated, "UsageBounds");
+            for (int index = 0; index < rows.Length; index++)
+            {
+                RectangleF expected = beforeRows[index]; expected.Offset(0, 24);
+                Check(rows[index] == expected && panel.Contains(rows[index]) && rows[index].Top >= panel.Top + 24,
+                    "Usage content overlaps the ornament band or changed size");
+            }
+            foreach (string property in new[] { "StatusBounds", "CreditsBounds", "TaskToggleBounds" })
+            {
+                RectangleF before = (RectangleF)Get(plain, property), after = (RectangleF)Get(decorated, property);
+                RectangleF expected = before; if (!expected.IsEmpty) expected.Offset(0, 24);
+                Check(after == expected, "Ornament shifted content and hit regions inconsistently: " + property);
+                Check(after.IsEmpty || (panel.Contains(after) && after.Top >= panel.Top + 24),
+                    "Content or task control overlaps ornament/outside panel: " + property);
+            }
+            Set(Get(settings, "Style"), "Ornament", "none");
+            object restored = Layout(settings, 2, true, source);
+            Check((Size)Get(restored, "TotalSize") == beforeSize &&
+                (RectangleF)Get(restored, "TaskToggleBounds") == (RectangleF)Get(plain, "TaskToggleBounds"),
+                "Disabling ornament left blank space or stale task hit geometry");
+        }
+    }
+
     private static void BundledThemes(string repo)
     {
         object defaults = Static(settingsType, "Parse", File.ReadAllText(Path.Combine(repo, "config/settings.default.json"), Encoding.UTF8));
@@ -380,10 +503,25 @@ internal static class CustomizationRegression
         Equal((double)Get(Get(defaults, "Countdown"), "WeeklyWarningHours"), 8, "Bundled weekly warning threshold");
         Equal((double)Get(Get(defaults, "Countdown"), "CreditsWarningHours"), 24, "Bundled credit warning threshold");
         Check(!(bool)Get(Get(defaults, "Mascot"), "Enabled"), "Bundled configuration must not require an external image");
+        object defaultTheme = Import(File.ReadAllText(Path.Combine(repo, "style-examples/default.css"), Encoding.UTF8), defaults);
+        Check(Export(defaultTheme) == Export(defaults), "Bundled settings and default.css disagree");
+        object fresh = Settings();
+        foreach (string property in new[] { "Background", "BackgroundEnd", "CardBackground", "CardBackgroundEnd",
+            "TaskCardBackground", "TaskRowBackground", "StatisticsBackground", "TaskTokenText", "Border", "Text",
+            "MutedText", "Track", "Primary", "Secondary", "Warning", "Danger", "Divider", "SurfaceHighlight",
+            "BackdropTint", "HeadingFontFamily", "HeadingFontWeight", "Ornament" })
+            Check(Object.Equals(Get(Get(fresh, "Style"), property), Get(Get(defaults, "Style"), property)),
+                "Fresh settings and bundled default style disagree: " + property);
+        foreach (string property in new[] { "WeeklyColor", "CreditsColor" })
+            Check(Object.Equals(Get(Get(fresh, "Countdown"), property), Get(Get(defaults, "Countdown"), property)),
+                "Fresh settings and bundled alert color disagree: " + property);
         foreach (string path in Directory.GetFiles(Path.Combine(repo, "style-examples"), "*.css"))
         {
             object imported = Import(File.ReadAllText(path, Encoding.UTF8), defaults);
             Check(Export(Import(Export(imported), defaults)) == Export(imported), "Bundled CSS failed to round trip: " + Path.GetFileName(path));
+            if (Path.GetFileName(path) != "default.css")
+                Check((int)Get(Get(imported, "Style"), "HeadingFontWeight") == 700,
+                    "Legacy example inherited the native-weight A heading: " + Path.GetFileName(path));
         }
     }
 
@@ -440,7 +578,7 @@ internal static class CustomizationRegression
         {
             Set(mascot, "ImagePath", path); Static(cacheType, "Clear");
             Check((Size)Static(cacheType, "GetSize", mascot) == Size.Empty, "Invalid/missing/remote image was not rejected");
-            Check((Size)Static(rendererType, "GetLogicalSize", settings, true) == new Size(252, 106), "Unavailable image still reserves space in renderer");
+            Check((Size)Static(rendererType, "GetLogicalSize", settings, true) == new Size(252, 130), "Unavailable image must retain only the panel and 24-pixel ornament band");
         }
         Set(mascot, "ImagePath", imagePath); Static(cacheType, "Clear");
         object snapshot = Create("RateSnapshot");
@@ -492,7 +630,7 @@ internal static class CustomizationRegression
             layoutType = assembly.GetType("CodexRateMonitorNative.OverlayLayout", true);
             cacheType = assembly.GetType("CodexRateMonitorNative.MascotImageCache", true);
             rendererType = assembly.GetType("CodexRateMonitorNative.OverlayRenderer", true);
-            SettingsAndCss(); ComponentColors(); Countdown(); Layouts(); StaticSurfaceRendering();
+            SettingsAndCss(); HeadingAndOrnament(); HeadingWeight(); ComponentColors(); Countdown(); Layouts(); BotanicalLayouts(); StaticSurfaceRendering();
             if (args.Length > 2) BundledThemes(args[2]);
             ImagesAndDpi(Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location), args.Length > 1 ? args[1] : "");
             Console.WriteLine("PASS " + checks + " customization assertions: CSS atomicity/round-trip/inheritance, static surface RGBA, local-time warning boundaries, layouts, image alpha and DPI dimensions.");

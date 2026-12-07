@@ -66,6 +66,9 @@ namespace CodexRateMonitorNative
         public string Source { get; set; }
         public string AgentRole { get; set; }
         public string ParentThreadId { get; set; }
+        public string AttentionKind { get; set; }
+        public string AttentionDetail { get; set; }
+        public bool? AttentionBlocking { get; set; }
         public TaskActivityState State { get; set; }
         public DateTimeOffset? StartedAtUtc { get; set; }
         public DateTimeOffset? FinishedAtUtc { get; set; }
@@ -90,6 +93,7 @@ namespace CodexRateMonitorNative
         public TaskActivity()
         {
             Id = TurnId = Title = ProjectName = WorkingDirectory = Model = Source = AgentRole = ParentThreadId = "";
+            AttentionKind = AttentionDetail = "";
             Plan = new List<TaskPlanStep>();
             DailyTokens = new Dictionary<DateTime, long>();
         }
@@ -128,6 +132,8 @@ namespace CodexRateMonitorNative
         public DateTime MonthStartLocal { get; set; }
         public bool StatisticsPartial { get; set; }
         public bool StatisticsLoading { get; set; }
+        public bool LiveStatusConnected { get; set; }
+        public bool LiveStatusIncomplete { get; set; }
         public DateTimeOffset ScannedAtUtc { get; set; }
         public string SourceDirectory { get; set; }
         public bool IsAvailable { get; set; }
@@ -163,7 +169,24 @@ namespace CodexRateMonitorNative
         private TaskTokenUsage turnBaseline;
         private bool completeHistory;
         private bool recordTimestampKnown;
-        private string waitingCallId = "";
+        private const int MaximumPendingAttention = 16;
+        private const int MaximumResolvedAttention = 64;
+        // Allocate request tracking only while a turn actually needs it. The
+        // history index may hold thousands of otherwise idle parser cursors.
+        private Dictionary<string, PendingAttentionRequest> pendingAttention;
+        private HashSet<string> resolvedAttention;
+        private Queue<KeyValuePair<string, DateTimeOffset>> resolvedAttentionOrder;
+        private DateTimeOffset retiredAttentionBefore;
+        private bool attentionOverflow;
+        private string collaborationMode = "";
+
+        private sealed class PendingAttentionRequest
+        {
+            public string Key, CallId, Kind, Detail;
+            public bool? Blocking;
+            public bool HasExplicitBlocking;
+            public DateTimeOffset At;
+        }
         private string pendingTitle = "";
         private bool hasTurnTitle;
         private readonly TimeZoneInfo localZone;
@@ -204,6 +227,7 @@ namespace CodexRateMonitorNative
         private void BeginTurn(string turnId, DateTimeOffset at)
         {
             TaskActivity old = Activity;
+            ResetAttention();
             if (old.HasTurnRecord)
             {
                 if (!IsTerminal(old.State)) old.State = TaskActivityState.Stale;
@@ -222,7 +246,7 @@ namespace CodexRateMonitorNative
                 Tokens = old.Tokens == null ? null : old.Tokens.Clone(), HasTurnRecord = true,
                 HasLimitedHistory = old.HasLimitedHistory, TokenHistoryIncomplete = turnBaseline == null || !recordTimestampKnown,
                 StartedAtUtc = recordTimestampKnown ? (DateTimeOffset?)at : null };
-            waitingCallId = pendingTitle = ""; hasTurnTitle = false;
+            pendingTitle = ""; hasTurnTitle = false;
         }
 
         public void MarkHistoryGap()
@@ -234,9 +258,9 @@ namespace CodexRateMonitorNative
             Activity.StateObservedAtUtc = default(DateTimeOffset);
             Activity.TurnId = ""; Activity.Tokens = Activity.LastTokens = null;
             Activity.Plan.Clear(); Activity.DailyTokens.Clear(); Activity.Title = "";
-            waitingCallId = pendingTitle = ""; hasTurnTitle = false;
+            pendingTitle = ""; hasTurnTitle = false;
             Activity.HasTurnRecord = false; Activity.TokenHistoryIncomplete = true;
-            HasUnattributedUsage = true; previousTurns.Clear();
+            HasUnattributedUsage = true; previousTurns.Clear(); ResetAttention(); collaborationMode = "";
         }
 
         public void ConsumeLine(string line, DateTimeOffset observedAtUtc)
@@ -301,6 +325,12 @@ namespace CodexRateMonitorNative
             }
             string model = Text(payload, "model");
             if (model.Length > 0) Activity.Model = Clean(model, 100);
+            var collaboration = Object(payload, "collaboration_mode");
+            if (collaboration != null)
+            {
+                string mode = Text(collaboration, "mode");
+                collaborationMode = mode == "plan" || mode == "default" ? mode : "";
+            }
         }
 
         private void ReadEvent(Dictionary<string, object> payload, DateTimeOffset at)
@@ -322,16 +352,16 @@ namespace CodexRateMonitorNative
                 TaskActivityState next = Object(payload, "error") != null || status == "failed" ? TaskActivityState.Failed
                     : status == "interrupted" || status == "cancelled" ? TaskActivityState.Interrupted : TaskActivityState.Completed;
                 if (Activity.State == next) return;
-                SetState(next, at);
-                Activity.FinishedAtUtc = recordTimestampKnown ? (DateTimeOffset?)at : null; waitingCallId = "";
+                ResetAttention(); SetState(next, at);
+                Activity.FinishedAtUtc = recordTimestampKnown ? (DateTimeOffset?)at : null;
             }
             else if (type == "turn_aborted")
             {
                 if (!MatchesTurn(payload)) return;
                 TaskActivityState next = Object(payload, "error") != null ? TaskActivityState.Failed : TaskActivityState.Interrupted;
                 if (Activity.State == next) return;
-                SetState(next, at);
-                Activity.FinishedAtUtc = recordTimestampKnown ? (DateTimeOffset?)at : null; waitingCallId = "";
+                ResetAttention(); SetState(next, at);
+                Activity.FinishedAtUtc = recordTimestampKnown ? (DateTimeOffset?)at : null;
             }
             else if (type == "token_count")
             {
@@ -364,17 +394,25 @@ namespace CodexRateMonitorNative
             else if (type == "user_message")
             {
                 ReadTitle(Text(payload, "message")); Touch(at);
-                if (Activity.State == TaskActivityState.WaitingForInput) SetState(TaskActivityState.Running, at);
+                // Ordinary user text is not an approval or an answer to a
+                // particular pending tool call. Only matched responses clear it.
             }
             else if (type == "agent_message" || type == "agent_reasoning") Touch(at);
             else if (type == "request_user_input" || type == "exec_approval_request" || type == "apply_patch_approval_request"
                 || type == "request_permissions" || type == "elicitation_request")
             {
-                if (!IsTerminal(Activity.State))
-                {
-                    waitingCallId = Clean(Text(payload, "call_id"), 160);
-                    SetState(TaskActivityState.WaitingForInput, at);
-                }
+                string kind = type == "request_user_input" ? "input" : type == "exec_approval_request" ? "command-approval"
+                    : type == "apply_patch_approval_request" ? "file-approval" : type == "request_permissions" ? "permissions" : "external";
+                bool? blocking = type == "request_user_input" ? ReadBlocking(payload) ?? true : (bool?)true;
+                AddAttention(payload, payload, kind, blocking, at, true);
+            }
+            else if (type == "exec_command_begin" || type == "patch_apply_begin")
+            {
+                if (MatchesTurn(payload)) ResolveAttention(Text(payload, "call_id"), at);
+            }
+            else if (type == "elicitation_abandoned")
+            {
+                if (MatchesTurn(payload)) ResolveAttention(ElicitationCallId(payload), at);
             }
             else if (type == "item_completed")
             {
@@ -402,22 +440,167 @@ namespace CodexRateMonitorNative
                     if (args.Length > 0 && args.Length <= 65536)
                         ReadPlan(json.DeserializeObject(args) as Dictionary<string, object>);
                 }
-                else if (name == "request_user_input" && !IsTerminal(Activity.State))
+                else if (name == "request_user_input" || name == "request_permissions")
                 {
-                    waitingCallId = Clean(Text(payload, "call_id"), 160);
-                    SetState(TaskActivityState.WaitingForInput, at);
+                    string arguments = Text(payload, "arguments");
+                    var details = arguments.Length > 0 && arguments.Length <= 65536
+                        ? json.DeserializeObject(arguments) as Dictionary<string, object> : null;
+                    // Current Codex's input handler blocks in Plan mode and
+                    // leaves Default mode running. Older/missing context is
+                    // unknown; do not infer a blocked process from inactivity.
+                    bool? blocking = name == "request_permissions" ? (bool?)null
+                        : collaborationMode == "plan" ? true : collaborationMode == "default" ? false : (bool?)null;
+                    AddAttention(payload, details, name == "request_user_input" ? "input" : "permissions", blocking, at, false);
                 }
                 Touch(at);
             }
             else if (type == "function_call_output")
             {
-                if (Activity.State == TaskActivityState.WaitingForInput && waitingCallId.Length > 0
-                    && waitingCallId == Text(payload, "call_id"))
-                { waitingCallId = ""; SetState(TaskActivityState.Running, at); }
-                Touch(at);
+                ResolveAttention(Text(payload, "call_id"), at); Touch(at);
             }
-            else if (type == "custom_tool_call" || type == "custom_tool_call_output"
-                || type == "local_shell_call" || type == "web_search_call") Touch(at);
+            else if (type == "custom_tool_call_output")
+            { ResolveAttention(Text(payload, "call_id"), at); Touch(at); }
+            else if (type == "custom_tool_call" || type == "local_shell_call" || type == "web_search_call") Touch(at);
+        }
+
+        private static bool? ReadBlocking(Dictionary<string, object> payload)
+        {
+            if (payload == null) return null;
+            object value;
+            if (!payload.TryGetValue("isBlocking", out value)) payload.TryGetValue("is_blocking", out value);
+            return value is bool ? (bool?)value : null;
+        }
+
+        private static string AttentionId(string value)
+        {
+            if (String.IsNullOrEmpty(value) || value.Length > 160) return "";
+            foreach (char character in value) if (Char.IsControl(character)) return "";
+            return value; // Correlate exact opaque IDs; never truncate into a different request.
+        }
+
+        private static string ElicitationCallId(Dictionary<string, object> payload)
+        {
+            object id;
+            if (!payload.TryGetValue("id", out id) || (!(id is string) && !(id is int) && !(id is long))) return "";
+            string identifier = AttentionId(Convert.ToString(id, CultureInfo.InvariantCulture));
+            string server = Text(payload, "server_name");
+            if (identifier.Length == 0 || server.Length > 80 || server.Any(Char.IsControl)) return "";
+            return "elicitation:" + server.Length.ToString(CultureInfo.InvariantCulture) + ":" + server +
+                (id is string ? ":s:" : ":n:") + identifier;
+        }
+
+        private void AddAttention(Dictionary<string, object> payload, Dictionary<string, object> details,
+            string kind, bool? blocking, DateTimeOffset at, bool explicitBlocking)
+        {
+            if (!Activity.HasTurnRecord || IsTerminal(Activity.State) || !MatchesTurn(payload)) return;
+            string callId = AttentionId(Text(payload, "call_id"));
+            if (callId.Length == 0 && kind == "external") callId = ElicitationCallId(payload);
+            if (callId.Length == 0) return;
+            string rawApprovalId = Text(payload, "approval_id");
+            string approvalId = AttentionId(rawApprovalId);
+            if (rawApprovalId.Length > 0 && approvalId.Length == 0) return;
+            string key = kind + "\n" + (approvalId.Length > 0 ? approvalId : callId);
+            if ((resolvedAttention != null && resolvedAttention.Contains(key)) || (recordTimestampKnown && retiredAttentionBefore != default(DateTimeOffset)
+                && at <= retiredAttentionBefore)) return;
+            if (pendingAttention == null) pendingAttention = new Dictionary<string, PendingAttentionRequest>(StringComparer.Ordinal);
+            PendingAttentionRequest request;
+            if (!pendingAttention.TryGetValue(key, out request))
+            {
+                if (pendingAttention.Count == MaximumPendingAttention)
+                {
+                    attentionOverflow = true;
+                    ApplyAttentionState(at);
+                    return;
+                }
+                request = new PendingAttentionRequest { Key = key, CallId = callId, Kind = kind, At = at };
+                pendingAttention.Add(key, request);
+            }
+            else if (at < request.At) return;
+            request.At = at;
+            if (explicitBlocking || !request.HasExplicitBlocking)
+            {
+                if (explicitBlocking || blocking.HasValue || !request.Blocking.HasValue) request.Blocking = blocking;
+                request.HasExplicitBlocking = explicitBlocking;
+            }
+            string detail = "";
+            if (details != null)
+            {
+                if (kind == "input")
+                {
+                    object raw; details.TryGetValue("questions", out raw);
+                    var questions = raw as object[];
+                    if (questions != null && questions.Length > 0)
+                    {
+                        var question = questions[0] as Dictionary<string, object>;
+                        if (question != null) detail = Text(question, "question");
+                        if (question != null && detail.Length == 0) detail = Text(question, "header");
+                    }
+                }
+                else detail = Text(details, "reason");
+            }
+            detail = Clean(detail, 160);
+            if (detail.Length > 0 || request.Detail == null) request.Detail = detail;
+            ApplyAttentionState(at);
+        }
+
+        private void ResolveAttention(string callId, DateTimeOffset at)
+        {
+            if (String.IsNullOrEmpty(callId) || pendingAttention == null || pendingAttention.Count == 0) return;
+            var keys = pendingAttention.Where(pair => pair.Value.CallId == callId).Select(pair => pair.Key).ToArray();
+            foreach (string key in keys)
+            {
+                PendingAttentionRequest request = pendingAttention[key];
+                pendingAttention.Remove(key);
+                if (resolvedAttention == null)
+                {
+                    resolvedAttention = new HashSet<string>(StringComparer.Ordinal);
+                    resolvedAttentionOrder = new Queue<KeyValuePair<string, DateTimeOffset>>();
+                }
+                if (resolvedAttention.Add(key))
+                {
+                    resolvedAttentionOrder.Enqueue(new KeyValuePair<string, DateTimeOffset>(key, request.At));
+                    if (resolvedAttentionOrder.Count > MaximumResolvedAttention)
+                    {
+                        var retired = resolvedAttentionOrder.Dequeue(); resolvedAttention.Remove(retired.Key);
+                        if (retired.Value > retiredAttentionBefore) retiredAttentionBefore = retired.Value;
+                    }
+                }
+            }
+            if (keys.Length > 0) ApplyAttentionState(at);
+        }
+
+        private void ApplyAttentionState(DateTimeOffset at)
+        {
+            PendingAttentionRequest display = null;
+            bool anyBlocking = false, anyUnknown = false;
+            if (pendingAttention != null)
+            foreach (PendingAttentionRequest request in pendingAttention.Values)
+            {
+                anyBlocking |= request.Blocking == true; anyUnknown |= !request.Blocking.HasValue;
+                if (display == null || request.At > display.At || (request.At == display.At &&
+                    String.CompareOrdinal(request.Key, display.Key) < 0)) display = request;
+            }
+            if (display != null)
+            {
+                Activity.AttentionKind = display.Kind; Activity.AttentionDetail = display.Detail ?? "";
+                Activity.AttentionBlocking = anyBlocking ? true : anyUnknown ? (bool?)null : false;
+                SetState(Activity.AttentionBlocking == false ? TaskActivityState.Running : TaskActivityState.WaitingForInput, at);
+            }
+            else
+            {
+                // Beyond the bounded request cache, preserve uncertainty without
+                // inventing a definite pending approval or a stopped process.
+                Activity.AttentionKind = attentionOverflow ? "unknown" : "";
+                Activity.AttentionDetail = ""; Activity.AttentionBlocking = attentionOverflow ? (bool?)false : null;
+                if (Activity.State == TaskActivityState.WaitingForInput) SetState(TaskActivityState.Running, at);
+            }
+        }
+
+        private void ResetAttention()
+        {
+            pendingAttention = null; resolvedAttention = null; resolvedAttentionOrder = null;
+            retiredAttentionBefore = default(DateTimeOffset); attentionOverflow = false;
+            Activity.AttentionKind = Activity.AttentionDetail = ""; Activity.AttentionBlocking = null;
         }
 
         private void AddDailyTokens(DateTime date, long value)
@@ -536,8 +719,8 @@ namespace CodexRateMonitorNative
         }
     }
 
-    // A bounded, read-only tailer. No authentication files, processes, network
-    // requests, or task-control operations are involved.
+    // A bounded, read-only tailer. No authentication files, process control,
+    // network requests, or task-control operations are involved.
     internal sealed class TaskActivityMonitor : IDisposable
     {
         private const int MaximumFiles = 48;
@@ -555,6 +738,7 @@ namespace CodexRateMonitorNative
         private readonly string sessionsDirectory;
         private readonly DateTimeOffset startedAtUtc;
         private readonly TimeZoneInfo localZone;
+        private readonly TaskLiveStatusReader liveStatusReader;
         private readonly Dictionary<string, FileCursor> historyFiles = new Dictionary<string, FileCursor>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, TaskActivity> indexedTurns = new Dictionary<string, TaskActivity>(StringComparer.Ordinal);
         private readonly Queue<string> historyQueue = new Queue<string>();
@@ -572,12 +756,15 @@ namespace CodexRateMonitorNative
         private DateTimeOffset nextDiscoveryUtc;
         public event Action<TaskActivitySnapshot> Updated;
 
-        public TaskActivityMonitor() : this(DefaultCodexHome(), DateTimeOffset.UtcNow) { }
-        public TaskActivityMonitor(string codexHome) : this(codexHome, DateTimeOffset.UtcNow) { }
+        public TaskActivityMonitor() : this(DefaultCodexHome(), DateTimeOffset.UtcNow, TimeZoneInfo.Local, new TaskLiveStatusReader()) { }
+        public TaskActivityMonitor(string codexHome) : this(codexHome, DateTimeOffset.UtcNow, TimeZoneInfo.Local, new TaskLiveStatusReader()) { }
         internal TaskActivityMonitor(string codexHome, DateTimeOffset startedUtc)
             : this(codexHome, startedUtc, TimeZoneInfo.Local) { }
         internal TaskActivityMonitor(string codexHome, DateTimeOffset startedUtc, TimeZoneInfo zone)
+            : this(codexHome, startedUtc, zone, null) { }
+        internal TaskActivityMonitor(string codexHome, DateTimeOffset startedUtc, TimeZoneInfo zone, TaskLiveStatusReader liveReader)
         {
+            liveStatusReader = liveReader;
             sessionsDirectory = Path.Combine(Path.GetFullPath(codexHome), "sessions");
             startedAtUtc = startedUtc; localZone = zone;
             snapshot = new TaskActivitySnapshot { SourceDirectory = sessionsDirectory, IsInitialScan = true };
@@ -641,7 +828,11 @@ namespace CodexRateMonitorNative
             next.WeekStartLocal = today.AddDays(-(((int)today.DayOfWeek + 6) % 7));
             next.MonthStartLocal = new DateTime(today.Year, today.Month, 1);
             hasScanned = true;
-            if (!next.IsAvailable) { Store(next); return next; }
+            if (!next.IsAvailable)
+            {
+                if (liveStatusReader != null) liveStatusReader.Apply(next, now);
+                Store(next); return next;
+            }
             EnsureWatcher();
             bool partial = false;
             var candidates = new HashSet<string>(files.Keys, StringComparer.OrdinalIgnoreCase);
@@ -708,6 +899,7 @@ namespace CodexRateMonitorNative
             AddLiveChanges(next, transitions, suppress);
             AdvanceHistory(now);
             PopulateDrawer(next, now, today);
+            if (liveStatusReader != null) liveStatusReader.Apply(next, now);
             next.StatusCode = partial || next.StatisticsPartial ? "partial" : "ok";
             Store(next); return next;
         }
@@ -715,7 +907,8 @@ namespace CodexRateMonitorNative
         private static TaskActivity Prepare(TaskActivity source, DateTimeOffset now)
         {
             TaskActivity task = source.Clone();
-            if (task.State == TaskActivityState.Running && now - task.LastActivityUtc > TimeSpan.FromMinutes(5))
+            if (task.State == TaskActivityState.Running && String.IsNullOrEmpty(task.AttentionKind)
+                && now - task.LastActivityUtc > TimeSpan.FromMinutes(5))
                 task.State = TaskActivityState.Stale;
             return task;
         }
@@ -822,9 +1015,10 @@ namespace CodexRateMonitorNative
                     turns[live.Key] = live;
             }
             var current = turns.Where(pair => liveKeys.Contains(pair.Key) &&
-                (pair.Value.State == TaskActivityState.WaitingForInput || (pair.Value.State == TaskActivityState.Running
-                    && now - pair.Value.LastActivityUtc <= TimeSpan.FromMinutes(5))))
-                .OrderByDescending(pair => pair.Value.StartedAtUtc ?? pair.Value.StateObservedAtUtc)
+                (!String.IsNullOrEmpty(pair.Value.AttentionKind) || pair.Value.State == TaskActivityState.WaitingForInput
+                    || (pair.Value.State == TaskActivityState.Running && now - pair.Value.LastActivityUtc <= TimeSpan.FromMinutes(5))))
+                .OrderBy(pair => String.IsNullOrEmpty(pair.Value.AttentionKind) ? 1 : 0)
+                .ThenByDescending(pair => pair.Value.StartedAtUtc ?? pair.Value.StateObservedAtUtc)
                 .ThenBy(pair => pair.Key, StringComparer.Ordinal).FirstOrDefault();
             next.Current = current.Value == null ? null : Prepare(current.Value, now);
             next.Recent = turns.Where(pair => pair.Key != current.Key)

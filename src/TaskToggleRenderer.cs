@@ -73,6 +73,10 @@ namespace CodexRateMonitorNative
 
         public static void Paint(Graphics graphics, MonitorSettings settings, RateSnapshot snapshot,
             ResetCreditsInfo credits, int dpi, string summary, bool expanded)
+        { Paint(graphics, settings, snapshot, credits, dpi, summary, expanded, TaskNoticeKind.None); }
+
+        public static void Paint(Graphics graphics, MonitorSettings settings, RateSnapshot snapshot,
+            ResetCreditsInfo credits, int dpi, string summary, bool expanded, TaskNoticeKind noticeKind)
         {
             RectangleF bounds = LogicalBounds(settings, snapshot, credits);
             if (bounds.IsEmpty) return;
@@ -84,20 +88,29 @@ namespace CodexRateMonitorNative
                 graphics.SmoothingMode = SmoothingMode.AntiAlias;
                 graphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
                 Color text = ColorTools.Parse(settings.Style.Text);
-                using (var divider = new Pen(StyleSettings.ResolveColor(settings.Style.Divider, settings.Style.Border), 1))
-                    graphics.DrawLine(divider, bounds.Left + 8, bounds.Top + 1,
-                        bounds.Right - 8, bounds.Top + 1);
-                float fontSize = (float)Math.Max(10, Math.Min(13, settings.Style.ResetFontSize));
-                using (var font = new Font(settings.Style.FontFamily, fontSize, FontStyle.Regular, GraphicsUnit.Pixel))
-                using (var brush = new SolidBrush(text))
+                bool hasNotice = noticeKind != TaskNoticeKind.None;
+                Color notice = ColorTools.Parse(noticeKind == TaskNoticeKind.Attention
+                    ? settings.Style.Warning : settings.Style.Secondary);
+                notice = Color.FromArgb(notice.R, notice.G, notice.B);
+                if (hasNotice) DrawNoticeMarker(graphics, bounds, notice, noticeKind);
+                ThemeOrnaments.DrawDivider(graphics, settings.Style, bounds.Left + 8,
+                    bounds.Right - 8, bounds.Top + 1,
+                    StyleSettings.ResolveColor(settings.Style.Divider, settings.Style.Border));
+                float fontSize = (float)Math.Max(10, Math.Min(hasNotice ? 12 : 13, settings.Style.ResetFontSize));
+                using (var font = new Font(settings.Style.FontFamily, fontSize,
+                    hasNotice ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel))
+                using (var brush = new SolidBrush(hasNotice ? notice : text))
                 using (var format = new StringFormat(StringFormat.GenericTypographic))
                 {
                     format.LineAlignment = StringAlignment.Center;
                     format.FormatFlags = StringFormatFlags.NoWrap;
-                    var textBounds = new RectangleF(bounds.X + 10, bounds.Y + 2,
-                        Math.Max(1, bounds.Width - 72), bounds.Height - 2);
-                    string fitted = FitSummary(graphics, summary ?? I18n.Translate("TasksMenu", settings.Language),
-                        font, format, textBounds.Width);
+                    var textBounds = new RectangleF(bounds.X + (hasNotice ? 29 : 10), bounds.Y + 2,
+                        Math.Max(1, bounds.Width - (hasNotice ? 91 : 72)), bounds.Height - 2);
+                    string message = summary ?? I18n.Translate("TasksMenu", settings.Language);
+                    // An actionable notice must retain its state even in a
+                    // narrow overlay. Ordinary summaries may prefer the count.
+                    string fitted = hasNotice ? Ellipsize(graphics, message, font, format, textBounds.Width)
+                        : FitSummary(graphics, message, font, format, textBounds.Width);
                     GraphicsState textState = graphics.Save();
                     try
                     {
@@ -126,6 +139,29 @@ namespace CodexRateMonitorNative
                         bounds.Right - 32, bounds.Bottom - 5);
             }
             finally { graphics.Restore(saved); }
+        }
+        private static void DrawNoticeMarker(Graphics graphics, RectangleF bounds, Color color, TaskNoticeKind kind)
+        {
+            var stripe = new RectangleF(bounds.Left + 5, bounds.Top + 3,
+                Math.Max(1, bounds.Width - 64), Math.Max(1, bounds.Height - 5));
+            using (var fill = new SolidBrush(Color.FromArgb(22, color)))
+            using (GraphicsPath path = DrawingHelpers.RoundRect(stripe, 5))
+                graphics.FillPath(fill, path);
+            using (var pen = new Pen(color, 1.5f))
+            {
+                pen.StartCap = LineCap.Round; pen.EndCap = LineCap.Round;
+                graphics.DrawLine(pen, stripe.Left, stripe.Top + 3, stripe.Left, stripe.Bottom - 3);
+                float x = bounds.Left + 17;
+                float y = bounds.Top + bounds.Height / 2 + 1;
+                if (kind == TaskNoticeKind.Attention)
+                {
+                    graphics.DrawEllipse(pen, x - 6, y - 6, 12, 12);
+                    graphics.DrawLine(pen, x, y - 3, x, y + 0.5f);
+                    using (var dot = new SolidBrush(color)) graphics.FillEllipse(dot, x - 0.8f, y + 2.5f, 1.6f, 1.6f);
+                }
+                else
+                    graphics.DrawLines(pen, new[] { new PointF(x - 4, y), new PointF(x - 1, y + 3), new PointF(x + 5, y - 4) });
+            }
         }
     }
 }
