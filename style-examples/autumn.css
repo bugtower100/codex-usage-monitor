@@ -1,21 +1,24 @@
-/* Import this file from Appearance > Import CSS theme. Supported :root variables only. */
+/* 秋日玻璃：从外观设置导入。需要支持原生背景效果的程序版本。
+   Autumn glass. Requires native-backdrop support; supported :root variables only. */
 :root {
-  --background: #F1C98E;
-  --card-background: #FFF0D6;
-  --border: #B57C47;
-  --text: #533A2B;
-  --muted-text: #79573C;
-  --track: #E4C59D;
-  --primary: #B85C2B;
-  --secondary: #6F783D;
-  --warning: #B67A12;
-  --danger: #B63E32;
-  --weekly-countdown-color: #93600E;
-  --credits-countdown-color: #80231B;
+  --backdrop: acrylic;
+  --backdrop-tint: #E5B87445;
+  --background: #EDCCA160;
+  --card-background: #FFF2D95C;
+  --border: #C1945A99;
+  --text: #3F2C22;
+  --muted-text: #634733;
+  --track: #9B6A3638;
+  --primary: #A2542B;
+  --secondary: #646B32;
+  --warning: #916218;
+  --danger: #A04132;
+  --weekly-countdown-color: #7D5119;
+  --credits-countdown-color: #90392F;
   --font-size: 15px;
   --reset-font-size: 11px;
   --font-family: "Microsoft JhengHei UI";
-  --corner-radius: 8px;
+  --corner-radius: 14px;
   --opacity: 1;
   --scale: 1.13;
   --stacked-card-width: 280px;

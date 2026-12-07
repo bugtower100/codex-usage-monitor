@@ -43,7 +43,13 @@ internal static class CustomizationRegression
     private static object Call(object value, string name, params object[] args) { return value.GetType().GetMethod(name).Invoke(value, args); }
     private static object Static(Type type, string name, params object[] args) { return type.GetMethod(name, AllStatic).Invoke(null, args); }
     private static object Create(string name) { return Activator.CreateInstance(assembly.GetType("CodexRateMonitorNative." + name, true), true); }
-    private static object Settings() { return Activator.CreateInstance(settingsType, true); }
+    private static object Settings()
+    {
+        object settings = Activator.CreateInstance(settingsType, true);
+        Set(Get(settings, "Tasks"), "Enabled", false); // Original card geometry fixture.
+        Set(Get(settings, "Style"), "Backdrop", "none");
+        return settings;
+    }
     private static void Check(bool value, string message) { checks++; if (!value) throw new Exception(message); }
     private static void Equal(double actual, double expected, string message) { Check(Math.Abs(actual - expected) < 0.0001, message + ": " + actual + " vs " + expected); }
     private static bool SameColor(Color first, Color second) { return first.ToArgb() == second.ToArgb(); }

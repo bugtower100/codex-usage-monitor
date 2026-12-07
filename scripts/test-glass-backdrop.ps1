@@ -1,0 +1,261 @@
+[CmdletBinding()]
+param([string]$MonitorPath = '', [string]$CaptureDirectory = '', [switch]$RequireNative)
+
+$ErrorActionPreference = 'Stop'
+$repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
+$monitorExe = if ([string]::IsNullOrWhiteSpace($MonitorPath)) {
+    Join-Path $repoRoot 'artifacts\CodexRateMonitor\CodexRateMonitor.exe'
+} else { [IO.Path]::GetFullPath($MonitorPath) }
+if (-not (Test-Path -LiteralPath $monitorExe)) { throw 'Build the monitor first.' }
+$testDirectory = Join-Path (Join-Path $repoRoot '.build\glass-backdrop-test') (Split-Path (Split-Path $monitorExe -Parent) -Leaf)
+New-Item -ItemType Directory -Path $testDirectory -Force | Out-Null
+$testSource = Join-Path $testDirectory 'GlassBackdropSmoke.cs'
+$testExe = Join-Path $testDirectory 'GlassBackdropSmoke.exe'
+@'
+using System;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.IO;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Windows.Forms;
+[assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
+
+internal static class GlassBackdropSmoke
+{
+    [StructLayout(LayoutKind.Sequential)] private struct NativeRect { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)] private struct NativePoint { public int X, Y; }
+    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr window);
+    [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr window, int command);
+    [DllImport("user32.dll")] private static extern bool IsWindow(IntPtr window);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr window, out NativeRect rect);
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongW")] private static extern int GetWindowLong(IntPtr window, int index);
+    [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(NativePoint point);
+    [DllImport("user32.dll")] private static extern IntPtr SendMessage(IntPtr window, int message, IntPtr wParam, IntPtr lParam);
+    private static Exception nativeError;
+    private static Assembly assembly;
+    private static Type TypeOf(string name) { return assembly.GetType("CodexRateMonitorNative." + name, true); }
+    private static object Create(string name) { return Activator.CreateInstance(TypeOf(name), true); }
+    private static object Get(object instance, string name) { return instance.GetType().GetProperty(name).GetValue(instance, null); }
+    private static void Set(object instance, string name, object value) { instance.GetType().GetProperty(name).SetValue(instance, value, null); }
+    private static object Call(object instance, string name, params object[] args) { return instance.GetType().GetMethod(name).Invoke(instance, args); }
+    private static object Static(string type, string method, params object[] args) { return TypeOf(type).GetMethod(method).Invoke(null, args); }
+    private static void Check(bool value, string message)
+    {
+        if (nativeError != null) throw new Exception("native callback failed", nativeError);
+        if (!value) throw new Exception(message);
+    }
+    private static void Pump()
+    {
+        Application.DoEvents();
+        Thread.Sleep(80);
+        Application.DoEvents();
+        Check(true, "message pump failed");
+    }
+
+    private static void ParserAndAlpha()
+    {
+        object basis = Create("MonitorSettings");
+        object basisStyle = Get(basis, "Style");
+        string before = (string)Static("ThemeCss", "Export", basis);
+        const string css = ":root { --backdrop: acrylic; --backdrop-tint: #E5B87445; --background: #EDCCA160; --card-background: #FFF2D95C; }";
+        object imported = Static("ThemeCss", "Import", css, basis);
+        object style = Get(imported, "Style");
+        Check((string)Get(style, "Backdrop") == "acrylic", "acrylic enum was not imported");
+        Check((string)Get(style, "BackdropTint") == "#E5B87445", "tint alpha was changed");
+        Check((string)Static("ThemeCss", "Export", basis) == before, "import mutated source settings");
+        object roundTrip = Static("ThemeCss", "Import", Static("ThemeCss", "Export", imported), basis);
+        Check((string)Get(Get(roundTrip, "Style"), "Background") == "#EDCCA160", "background alpha was lost on round-trip");
+        foreach (string invalid in new string[] {
+            ":root { --backdrop: blur; }", ":root { --backdrop: acrylic(20px); }",
+            ":root { backdrop-filter: blur(20px); }", ":root { --backdrop: acrylic; } .card { opacity: 0; }" })
+        {
+            bool rejected = false;
+            try { Static("ThemeCss", "Import", invalid, basis); }
+            catch (TargetInvocationException error) { rejected = error.InnerException is FormatException; }
+            Check(rejected, "unsafe/non-supported CSS was accepted: " + invalid);
+        }
+        // Applying RGBA must never assign its alpha to Form.BackColor.
+        using (Form overlay = (Form)Activator.CreateInstance(TypeOf("OverlayForm"), new object[] { imported }))
+        {
+            Check(overlay.BackColor.A == 255, "native Form.BackColor must stay opaque");
+            Call(overlay, "ApplySettings", imported);
+            Check(overlay.BackColor.R == 0xED && overlay.BackColor.G == 0xCC, "safe BackColor changed the theme hue");
+        }
+
+        Set(style, "Backdrop", "none");
+        Set(style, "Background", "#EDCCA100");
+        Set(style, "CardBackground", "#FFF2D980");
+        Set(style, "Border", "#00000000");
+        Set(style, "Text", "#00000000");
+        Set(style, "MutedText", "#00000000");
+        Set(style, "CornerRadius", 0d);
+        double baseline = (double)TypeOf("StyleSettings").GetField("BaselineScale", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static).GetValue(null);
+        Set(style, "Scale", 1d / baseline);
+        Set(imported, "DisplayLines", "2");
+        Set(imported, "ShowResetCredits", true);
+        Set(Get(imported, "Countdown"), "Enabled", false);
+        object credits = Create("ResetCreditsInfo");
+        Set(credits, "AvailableCount", 2);
+        Set(credits, "EarliestExpiry", (DateTime?)DateTime.Now.AddDays(1));
+        object layout = Static("OverlayLayout", "Create", imported, 2, true, Size.Empty);
+        RectangleF creditBounds = (RectangleF)Get(layout, "CreditsBounds");
+        Point sample = new Point((int)creditBounds.Left + 12, (int)creditBounds.Top + 4);
+        using (Bitmap bitmap = (Bitmap)Static("OverlayRenderer", "CreateBitmap", imported, null, credits, "", 96))
+            Check(bitmap.GetPixel(sample.X, sample.Y).A == 128, "expiring-credit warning discarded card alpha");
+        using (Bitmap bitmap = (Bitmap)Static("OverlayRenderer", "CreateBitmapWithBackdrop", imported, null, credits, "", 96, true))
+            Check(bitmap.GetPixel(sample.X, sample.Y).A >= 250, "readable fallback left nearly transparent cards");
+        Console.WriteLine("PASS strict glass CSS, RGBA round-trip, safe Form.BackColor, warning-card alpha and readable fallback.");
+    }
+
+    private sealed class PassiveForm : Form
+    {
+        public bool Pattern;
+        public bool Layered;
+        protected override bool ShowWithoutActivation { get { return true; } }
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                CreateParams cp = base.CreateParams;
+                cp.ExStyle |= 0x80 | 0x08000000;
+                if (Layered) cp.ExStyle |= 0x80000 | 0x20;
+                return cp;
+            }
+        }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            if (!Pattern) return;
+            for (int x = 0; x < Width; x += 8)
+                e.Graphics.FillRectangle((x / 8) % 2 == 0 ? Brushes.Black : Brushes.White, x, 0, 8, Height);
+        }
+    }
+
+    private static Bitmap Capture(Form foreground)
+    {
+        var bitmap = new Bitmap(foreground.Width, foreground.Height);
+        using (Graphics graphics = Graphics.FromImage(bitmap))
+            graphics.CopyFromScreen(foreground.Location, Point.Empty, foreground.Size);
+        return bitmap;
+    }
+
+    private static void NativeLifecycle(string captures, bool requireNative)
+    {
+        Rectangle work = Screen.PrimaryScreen.WorkingArea;
+        using (var pattern = new PassiveForm { Pattern = true })
+        using (var foreground = new PassiveForm { Layered = true })
+        {
+            foreach (Form form in new Form[] { pattern, foreground })
+            {
+                form.FormBorderStyle = FormBorderStyle.None;
+                form.ShowInTaskbar = false;
+                form.StartPosition = FormStartPosition.Manual;
+                form.TopMost = true;
+                form.BackColor = Color.Black;
+            }
+            pattern.Bounds = new Rectangle(work.Left + 20, work.Top + 20, 420, 220);
+            foreground.Bounds = new Rectangle(work.Left + 50, work.Top + 50, 300, 120);
+            IntPtr initialFocus = GetForegroundWindow();
+            pattern.Show();
+            foreground.Show();
+            using (var surface = new Bitmap(300, 120, PixelFormat.Format32bppPArgb))
+            {
+                using (Graphics graphics = Graphics.FromImage(surface))
+                    graphics.Clear(Color.FromArgb(55, 245, 220, 180));
+                Static("LayeredWindowSurface", "Present", foreground.Handle, surface, 1d);
+            }
+            Pump();
+            Check(GetForegroundWindow() == initialFocus, "showing passive windows stole focus");
+            object controller = Activator.CreateInstance(TypeOf("GlassBackdrop"), new object[] { foreground });
+            try
+            {
+                Rectangle panel = new Rectangle(8, 12, 284, 100);
+                Call(controller, "Update", panel, 14d, "none", Color.FromArgb(69, 229, 184, 116));
+                Check(!(bool)Get(controller, "IsActive") && !(bool)Get(controller, "RequiresOpaqueFallback"), "none mode did not disable the material");
+                if (!string.IsNullOrEmpty(captures))
+                {
+                    Directory.CreateDirectory(captures);
+                    using (Bitmap image = Capture(foreground)) image.Save(Path.Combine(captures, "glass-native-disabled.png"));
+                }
+                Call(controller, "Update", panel, 14d, "acrylic", Color.FromArgb(69, 229, 184, 116));
+                Pump();
+                bool applied = (bool)Get(controller, "NativeApplied");
+                string status = Get(controller, "Status").ToString();
+                if (!applied)
+                {
+                    Check((bool)Get(controller, "RequiresOpaqueFallback"), "unsupported native path did not request readable fallback");
+                    Check((IntPtr)Get(controller, "BackdropHandle") == IntPtr.Zero, "fallback left a black native window allocated");
+                    if (requireNative) throw new Exception("Native material required but unavailable: " + status);
+                    Console.WriteLine("PASS safe native fallback: " + status + ". Native visual/lifecycle checks skipped on this desktop.");
+                    return;
+                }
+                Check((bool)Get(controller, "IsActive"), "accepted material was not shown");
+                IntPtr material = (IntPtr)Get(controller, "BackdropHandle");
+                int style = GetWindowLong(material, -16);
+                int extended = GetWindowLong(material, -20);
+                Check((style & 0x08000000) != 0, "material accepts user input");
+                Check((extended & (0x80 | 0x08000000 | 0x20)) == (0x80 | 0x08000000 | 0x20), "passive material styles missing");
+                Check((extended & 0x80000) == 0, "material incorrectly uses the layered foreground presentation path");
+                Check(SendMessage(material, 0x0084, IntPtr.Zero, IntPtr.Zero).ToInt64() == -1, "material does not return HTTRANSPARENT");
+                var hit = new NativePoint { X = foreground.Left + 100, Y = foreground.Top + 60 };
+                Check(WindowFromPoint(hit) != material, "material intercepted native pointer targeting");
+                Check(GetForegroundWindow() == initialFocus, "enabling material stole focus");
+                if (!string.IsNullOrEmpty(captures))
+                    using (Bitmap image = Capture(foreground)) image.Save(Path.Combine(captures, "glass-native-requested.png"));
+                foreground.Location = new Point(foreground.Left + 24, foreground.Top + 12);
+                Pump();
+                NativeRect rect;
+                Check(GetWindowRect(material, out rect) && rect.Left == foreground.Left + panel.Left &&
+                    rect.Top == foreground.Top + panel.Top && rect.Right - rect.Left == panel.Width,
+                    "material did not track foreground movement and panel-only bounds");
+                Call(controller, "Update", new Rectangle(5, 7, 250, 90), 28d, "acrylic", Color.FromArgb(69, 229, 184, 116));
+                Check(GetWindowRect(material, out rect) && rect.Right - rect.Left == 250 && rect.Bottom - rect.Top == 90,
+                    "material did not accept updated DPI geometry");
+                ShowWindow(foreground.Handle, 0);
+                Pump();
+                Check(!IsWindowVisible(material), "native foreground hide left a material ghost");
+                ShowWindow(foreground.Handle, 4);
+                Pump();
+                Check(IsWindowVisible(material), "native foreground show did not restore material");
+                foreground.Dispose();
+                Pump();
+                Check(!IsWindow(material), "material HWND leaked after foreground disposal");
+                Console.WriteLine("PASS native material lifecycle: " + status + "; no activation/input interception, move, geometry, native hide/show and disposal.");
+                Console.WriteLine("INFO API acceptance is not visual proof of blur. Compare the two stripe captures on an interactive Windows desktop.");
+            }
+            finally { ((IDisposable)controller).Dispose(); }
+        }
+    }
+
+    [STAThread] private static void Main(string[] args)
+    {
+        IntPtr foreground = GetForegroundWindow();
+        Application.EnableVisualStyles();
+        Application.SetCompatibleTextRenderingDefault(false);
+        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+        Application.ThreadException += delegate(object sender, ThreadExceptionEventArgs e) { nativeError = e.Exception; };
+        try
+        {
+            assembly = Assembly.LoadFrom(args[0]);
+            ParserAndAlpha();
+            NativeLifecycle(args.Length > 1 ? args[1] : "", args.Length > 2 && args[2] == "required");
+        }
+        catch (Exception error) { Console.Error.WriteLine("FAIL " + error); Environment.ExitCode = 1; }
+        finally { SetForegroundWindow(foreground); }
+    }
+}
+'@ | Set-Content -LiteralPath $testSource -Encoding UTF8
+$csc = @(
+    (Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'),
+    (Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319\csc.exe')
+) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+if (-not $csc) { throw '.NET Framework compiler was not found.' }
+Copy-Item -LiteralPath (Join-Path $repoRoot 'src\app.config') -Destination ($testExe + '.config') -Force
+& $csc /nologo /target:exe /win32manifest:"$(Join-Path $repoRoot 'src\app.manifest')" /out:"$testExe" /reference:System.Drawing.dll /reference:System.Windows.Forms.dll $testSource
+if ($LASTEXITCODE -ne 0) { throw 'Glass backdrop test compilation failed.' }
+$nativeArgument = if ($RequireNative) { 'required' } else { 'optional' }
+& $testExe $monitorExe $CaptureDirectory $nativeArgument
+if ($LASTEXITCODE -ne 0) { throw 'Glass backdrop test failed.' }

@@ -149,6 +149,11 @@ internal static class OverlayDpiSmoke
         foreach (int available in new int[] { 2, 12 })
         {
             object settings = Activator.CreateInstance(settingsType, true);
+            // Exercise the original quota-card geometry independently of the task footer.
+            Set(Get(settings, "Tasks"), "Enabled", false);
+            Set(Get(settings, "Style"), "Backdrop", "none");
+            Set(Get(settings, "Style"), "Background", "#F7F7F5");
+            Set(Get(settings, "Style"), "CardBackground", "#FFFFFF");
             Set(settings, "Language", language); Set(settings, "DisplayLines", lines);
             // Compare complete absolute-date glyphs; countdown formatting and
             // highlighting are separate customization behavior.
@@ -236,6 +241,11 @@ internal static class OverlayDpiSmoke
         foreach (int dpi in new int[] { 96, 192 })
         {
             object settings = Activator.CreateInstance(settingsType, true);
+            // Exercise the original quota-card geometry independently of the task footer.
+            Set(Get(settings, "Tasks"), "Enabled", false);
+            Set(Get(settings, "Style"), "Backdrop", "none");
+            Set(Get(settings, "Style"), "Background", "#F7F7F5");
+            Set(Get(settings, "Style"), "CardBackground", "#FFFFFF");
             Set(settings, "Language", language);
             Set(settings, "DisplayLines", lines);
             Set(settings, "OverlayMode", "desktop");
@@ -315,6 +325,11 @@ internal static class OverlayDpiSmoke
         foreach (string mode in new string[] { "desktop", "attach" })
         {
             object settings = Activator.CreateInstance(settingsType, true);
+            // Exercise the original quota-card geometry independently of the task footer.
+            Set(Get(settings, "Tasks"), "Enabled", false);
+            Set(Get(settings, "Style"), "Backdrop", "none");
+            Set(Get(settings, "Style"), "Background", "#F7F7F5");
+            Set(Get(settings, "Style"), "CardBackground", "#FFFFFF");
             Set(settings, "OverlayMode", mode); Set(Get(settings, "Style"), "Scale", 2d);
             using (var overlay = (Form)Activator.CreateInstance(overlayType, new object[] { settings }))
             using (var preview = (Control)Activator.CreateInstance(previewType, true))
@@ -353,6 +368,11 @@ internal static class OverlayDpiSmoke
         foreach (double scale in new double[] { 0.5, 1.0, 2.0 })
         {
             object settings = Activator.CreateInstance(settingsType, true);
+            // Exercise the original quota-card geometry independently of the task footer.
+            Set(Get(settings, "Tasks"), "Enabled", false);
+            Set(Get(settings, "Style"), "Backdrop", "none");
+            Set(Get(settings, "Style"), "Background", "#F7F7F5");
+            Set(Get(settings, "Style"), "CardBackground", "#FFFFFF");
             Set(settings, "Language", language);
             Set(settings, "DisplayLines", lines);
             Set(settings, "ShowResetCredits", credits);

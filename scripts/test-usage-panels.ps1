@@ -47,6 +47,11 @@ internal static class UsagePanelsRegression
     private static object Settings(string language, string lines)
     {
         object settings = Activator.CreateInstance(settingsType, true);
+            // Exercise the original quota-card geometry independently of the task footer.
+            Set(Get(settings, "Tasks"), "Enabled", false);
+            Set(Get(settings, "Style"), "Backdrop", "none");
+            Set(Get(settings, "Style"), "Background", "#F7F7F5");
+            Set(Get(settings, "Style"), "CardBackground", "#FFFFFF");
         Set(settings, "Language", language); Set(settings, "DisplayLines", lines);
         Set(settings, "ShowResetCredits", false);
         return settings;

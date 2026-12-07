@@ -43,7 +43,7 @@ namespace CodexRateMonitorNative
         }
     }
 
-    internal sealed class MonitorContext : ApplicationContext, IDisposable
+    internal sealed partial class MonitorContext : ApplicationContext, IDisposable
     {
         private const string StartupRegistryPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
         private const string StartupValueName = "Codex Rate Monitor";
@@ -158,7 +158,11 @@ namespace CodexRateMonitorNative
             // negligible CPU. It self-no-ops outside desktop mode.
             topmostTimer = new System.Windows.Forms.Timer();
             topmostTimer.Interval = 50;
-            topmostTimer.Tick += delegate { overlay.ReassertTopmost(); };
+            topmostTimer.Tick += delegate
+            {
+                overlay.ReassertTopmost();
+                ReassertTaskPanelTopmost();
+            };
             topmostTimer.Start();
 
             // One-shot timer that restores the usage tooltip shortly after a
@@ -180,6 +184,7 @@ namespace CodexRateMonitorNative
                 Ui(FetchResetCredits);
             });
 
+            InitializeTaskMonitoring();
             if (showSettings)
                 ShowAppearanceSettings();
         }
@@ -188,6 +193,7 @@ namespace CodexRateMonitorNative
         {
             var menu = new ContextMenuStrip();
             menu.Items.Add(I18n.T("AppearanceMenu"), null, delegate { ShowAppearanceSettings(); });
+            menu.Items.Add(I18n.T("TasksMenu"), null, delegate { ShowTaskPanel(false); });
             menu.Items.Add(I18n.T("RefreshNow"), null, delegate { RefreshNow(); });
             updateItem = new ToolStripMenuItem(UpdateMenuText());
             updateItem.Click += delegate { CheckForUpdates(); };
@@ -280,6 +286,8 @@ namespace CodexRateMonitorNative
                 else
                     overlay.Hide();
             }
+
+            UpdateTaskPanelVisibility();
 
             if (!appServer.IsRunning && !authDead && now >= nextStartAttempt)
             {
@@ -1058,6 +1066,7 @@ namespace CodexRateMonitorNative
             I18n.SetLanguage(settings.Language);
             RefreshTrayLanguage();
             overlay.ApplySettings(settings);
+            ApplyTaskMonitoring();
             UpdateTrayText();
             ShowTransientTrayText(I18n.T("StyleReloaded"));
         }
@@ -1088,6 +1097,7 @@ namespace CodexRateMonitorNative
                     settings.Save();
                     RefreshTrayLanguage();
                     overlay.ApplySettings(settings);
+                    ApplyTaskMonitoring();
                     UpdateTrayText();
                     ShowTransientTrayText(I18n.T("AppearanceSaved"));
                 },
@@ -1159,6 +1169,7 @@ namespace CodexRateMonitorNative
                 trayTextRestoreTimer.Dispose();
                 trayTextRestoreTimer = null;
             }
+            DisposeTaskMonitoring();
             trayIcon.Visible = false;
             trayIcon.Dispose();
             updateChecker.Dispose();
@@ -1221,17 +1232,34 @@ namespace CodexRateMonitorNative
         private bool creatingSurfaceHandle;
         private readonly FullscreenVisibility fullscreenVisibility = new FullscreenVisibility();
         private bool desktopLocationInitialized;
+        private readonly GlassBackdrop glass;
+        private string taskSummary;
+        private bool taskPanelExpanded;
+        private bool taskTogglePressed;
+        private bool taskToggleHover;
+        private string quotaHint;
 
         public int OverlayDpi { get { return overlayDpi; } }
 
         public void SetUsageHint(string text)
         {
-            usageHint.SetToolTip(this, text);
+            quotaHint = text;
+            UpdateUsageHint();
+        }
+
+        private void UpdateUsageHint()
+        {
+            usageHint.SetToolTip(this, taskToggleHover
+                ? I18n.T(taskPanelExpanded ? "TasksCollapseHint" : "TasksExpandHint") : quotaHint);
         }
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) usageHint.Dispose();
+            if (disposing)
+            {
+                usageHint.Dispose();
+                if (glass != null) glass.Dispose();
+            }
             base.Dispose(disposing);
         }
 
@@ -1239,6 +1267,24 @@ namespace CodexRateMonitorNative
         // context can persist the new position. The overlay is always topmost
         // in desktop mode (no pin toggle anymore).
         public event Action<int, int> DesktopLayoutChanged;
+        public event Action TasksToggleRequested;
+
+        public void SetTaskSummary(string summary, bool expanded)
+        {
+            if (taskSummary == summary && taskPanelExpanded == expanded) return;
+            taskSummary = summary;
+            taskPanelExpanded = expanded;
+            UpdateUsageHint();
+            RefreshSurface();
+        }
+
+        public new void Hide()
+        {
+            if (glass != null) glass.Hide();
+            // Native no-activate shows can leave Form.Visible behind the HWND.
+            if (IsHandleCreated) NativeMethods.ShowWindow(Handle, 0);
+            base.Hide();
+        }
 
         public OverlayForm(MonitorSettings initialSettings)
         {
@@ -1256,6 +1302,8 @@ namespace CodexRateMonitorNative
             SetStyle(ControlStyles.AllPaintingInWmPaint |
                      ControlStyles.UserPaint |
                      ControlStyles.OptimizedDoubleBuffer, true);
+            glass = new GlassBackdrop(this);
+            glass.StatusChanged += delegate { RefreshSurface(); };
             ApplySettings(initialSettings);
         }
 
@@ -1291,11 +1339,17 @@ namespace CodexRateMonitorNative
             bool modeChanged = overlayMode != newMode;
             overlayMode = newMode;
 
-            BackColor = ColorTools.Parse(settings.Style.Background);
+            // WinForms BackColor rejects alpha on a Form. The layered bitmap,
+            // not this GDI fallback color, owns every theme alpha channel.
+            Color background = ColorTools.Parse(settings.Style.Background);
+            BackColor = Color.FromArgb(255, background.R, background.G, background.B);
 
             if (modeChanged)
             {
                 dragging = false;
+                taskTogglePressed = false;
+                taskToggleHover = false;
+                Capture = false;
                 fullscreenVisibility.Reset();
                 desktopLocationInitialized = false;
                 RecreateHandle();
@@ -1500,6 +1554,7 @@ namespace CodexRateMonitorNative
             {
                 // Hide natively too: ShowWindow/SetWindowPos can leave the
                 // managed Visible flag false while the HWND is still visible.
+                if (glass != null) glass.Hide();
                 if (NativeMethods.IsWindowVisible(Handle))
                     NativeMethods.ShowWindow(Handle, 0);
                 return;
@@ -1519,6 +1574,7 @@ namespace CodexRateMonitorNative
                 Stopwatch.GetTimestamp());
             if (fullscreenVisibility.Suppressed)
             {
+                if (glass != null) glass.Hide();
                 NativeMethods.ShowWindow(Handle, 0);
                 return;
             }
@@ -1559,14 +1615,17 @@ namespace CodexRateMonitorNative
                 0, 0, 0, 0,
                 NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE |
                 NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW);
+            if (glass != null) glass.Synchronize();
         }
 
         public void ReassertTopmost()
         {
-            if (overlayMode != "desktop" || fullscreenVisibility.Suppressed ||
-                !IsHandleCreated || !NativeMethods.IsWindowVisible(Handle))
+            if (!IsHandleCreated || !NativeMethods.IsWindowVisible(Handle) || fullscreenVisibility.Suppressed)
+            {
+                if (glass != null) glass.Hide();
                 return;
-            BringToFront();
+            }
+            if (overlayMode == "desktop") BringToFront();
         }
 
         private void SaveDesktopLocation()
@@ -1638,9 +1697,15 @@ namespace CodexRateMonitorNative
         protected override void OnMouseDown(MouseEventArgs e)
         {
             base.OnMouseDown(e);
-            if (overlayMode != "desktop")
+            if (overlayMode != "desktop" || e.Button != MouseButtons.Left)
                 return;
-            // The whole overlay is draggable in desktop mode (no pin button).
+            if (TaskToggleRenderer.PixelBounds(settings, snapshot, resetCredits, overlayDpi).Contains(e.Location))
+            {
+                taskTogglePressed = true;
+                Capture = true;
+                return;
+            }
+            // Quota cards and the mascot remain draggable; the footer opens tasks.
             dragging = true;
             dragOffset = new Point(
                 Control.MousePosition.X - Location.X,
@@ -1653,7 +1718,13 @@ namespace CodexRateMonitorNative
             base.OnMouseMove(e);
             if (overlayMode != "desktop")
                 return;
-            Cursor = Cursors.SizeAll;
+            bool overToggle = TaskToggleRenderer.PixelBounds(settings, snapshot, resetCredits, overlayDpi).Contains(e.Location);
+            if (taskToggleHover != overToggle)
+            {
+                taskToggleHover = overToggle;
+                UpdateUsageHint();
+            }
+            Cursor = overToggle ? Cursors.Hand : Cursors.SizeAll;
             if (dragging)
             {
                 Point raw = new Point(
@@ -1669,12 +1740,37 @@ namespace CodexRateMonitorNative
             base.OnMouseUp(e);
             if (overlayMode != "desktop")
                 return;
+            if (taskTogglePressed)
+            {
+                taskTogglePressed = false;
+                Capture = false;
+                if (e.Button == MouseButtons.Left &&
+                    TaskToggleRenderer.PixelBounds(settings, snapshot, resetCredits, overlayDpi).Contains(e.Location))
+                {
+                    Action handler = TasksToggleRequested;
+                    if (handler != null) handler();
+                }
+                return;
+            }
             if (dragging)
             {
                 dragging = false;
                 Capture = false;
                 SaveDesktopLocation();
             }
+        }
+
+        protected override void OnMouseCaptureChanged(EventArgs e)
+        {
+            base.OnMouseCaptureChanged(e);
+            if (!Capture) { taskTogglePressed = false; dragging = false; }
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            taskToggleHover = false;
+            UpdateUsageHint();
         }
 
         public void RefreshCountdown()
@@ -1698,9 +1794,19 @@ namespace CodexRateMonitorNative
             presentingSurface = true;
             try
             {
-                using (Bitmap bitmap = OverlayRenderer.CreateBitmap(settings, snapshot,
-                    resetCredits, status, overlayDpi))
+                if (glass != null)
+                    glass.Update(OverlayRenderer.GetPanelPixelBounds(settings, snapshot, resetCredits, overlayDpi),
+                        settings.Style.CornerRadius * OverlayRenderer.GetScale(settings, overlayDpi),
+                        settings.Style.Backdrop, ColorTools.Parse(settings.Style.BackdropTint));
+                using (Bitmap bitmap = OverlayRenderer.CreateBitmapWithBackdrop(settings, snapshot,
+                    resetCredits, status, overlayDpi, glass != null && glass.RequiresOpaqueFallback))
+                {
+                    using (Graphics graphics = Graphics.FromImage(bitmap))
+                        TaskToggleRenderer.Paint(graphics, settings, snapshot, resetCredits, overlayDpi,
+                            taskSummary, taskPanelExpanded);
                     LayeredWindowSurface.Present(Handle, bitmap, settings.Style.Opacity);
+                }
+                if (glass != null) glass.Synchronize();
             }
             finally { presentingSurface = false; }
         }
@@ -1709,6 +1815,8 @@ namespace CodexRateMonitorNative
         {
             base.OnPaint(e);
             OverlayRenderer.Paint(e.Graphics, settings, snapshot, resetCredits, status, overlayDpi);
+            TaskToggleRenderer.Paint(e.Graphics, settings, snapshot, resetCredits, overlayDpi,
+                taskSummary, taskPanelExpanded);
         }
     }
 
@@ -2978,6 +3086,7 @@ namespace CodexRateMonitorNative
         public OverlayLayoutSettings Layout { get; set; }
         public CountdownSettings Countdown { get; set; }
         public MascotSettings Mascot { get; set; }
+        public TaskMonitorSettings Tasks { get; set; }
 
         // "attach" follows the ChatGPT/Codex window; "desktop" floats on the
         // Windows desktop and is always topmost (covers the taskbar).
@@ -3010,6 +3119,7 @@ namespace CodexRateMonitorNative
             Layout = new OverlayLayoutSettings();
             Countdown = new CountdownSettings();
             Mascot = new MascotSettings();
+            Tasks = new TaskMonitorSettings();
             OverlayMode = "desktop";
             ShowResetCredits = true;
             ResetCreditsSeconds = 900;
@@ -3100,6 +3210,7 @@ namespace CodexRateMonitorNative
             clone.Layout = Layout == null ? new OverlayLayoutSettings() : Layout.Clone();
             clone.Countdown = Countdown == null ? new CountdownSettings() : Countdown.Clone();
             clone.Mascot = Mascot == null ? new MascotSettings() : Mascot.Clone();
+            clone.Tasks = Tasks == null ? new TaskMonitorSettings() : Tasks.Clone();
             clone.OverlayMode = OverlayMode;
             clone.DesktopX = DesktopX;
             clone.DesktopY = DesktopY;
@@ -3141,6 +3252,7 @@ namespace CodexRateMonitorNative
             if (Layout == null) Layout = new OverlayLayoutSettings();
             if (Countdown == null) Countdown = new CountdownSettings();
             if (Mascot == null) Mascot = new MascotSettings();
+            if (Tasks == null) Tasks = new TaskMonitorSettings();
             Layout.Normalize();
             Countdown.Normalize();
             Mascot.Normalize();
@@ -3170,26 +3282,30 @@ namespace CodexRateMonitorNative
         public string Secondary { get; set; }
         public string Warning { get; set; }
         public string Danger { get; set; }
+        public string Backdrop { get; set; }
+        public string BackdropTint { get; set; }
 
         public StyleSettings()
         {
             ScaleBasisVersion = CurrentScaleBasisVersion;
             Scale = 1;
-            Opacity = 0.97;
-            CornerRadius = 9;
+            Opacity = 1;
+            CornerRadius = 14;
             FontSize = 14;
             ResetFontSize = 13;
             FontFamily = "Microsoft JhengHei UI";
-            Background = "#F7F7F5";
-            CardBackground = "#FFFFFF";
-            Border = "#D8D8D4";
-            Text = "#252525";
-            MutedText = "#727272";
-            Track = "#EAEAE7";
-            Primary = "#4F8CFF";
-            Secondary = "#8A63D2";
-            Warning = "#E6A23C";
-            Danger = "#E45757";
+            Background = "#EDCCA160";
+            CardBackground = "#FFF2D95C";
+            Border = "#C1945A99";
+            Text = "#3F2C22";
+            MutedText = "#634733";
+            Track = "#9B6A3638";
+            Primary = "#A2542B";
+            Secondary = "#646B32";
+            Warning = "#916218";
+            Danger = "#A04132";
+            Backdrop = "acrylic";
+            BackdropTint = "#E5B87445";
         }
 
         public void Normalize()
@@ -3201,22 +3317,24 @@ namespace CodexRateMonitorNative
                 ScaleBasisVersion = CurrentScaleBasisVersion;
             }
             Scale = Math.Max(MinimumScale, Math.Min(MaximumScale, Scale));
-            Opacity = Math.Max(0.5, Math.Min(1.0, Opacity));
+            Opacity = CustomizationValues.ClampFinite(Opacity, 0.5, 1, 1);
             CornerRadius = Math.Max(0, Math.Min(20, CornerRadius));
             FontSize = Math.Max(10, Math.Min(22, FontSize));
             ResetFontSize = Math.Max(9, Math.Min(18, ResetFontSize));
             if (string.IsNullOrWhiteSpace(FontFamily))
                 FontFamily = "Microsoft JhengHei UI";
-            Background = ColorTools.Normalize(Background, "#F7F7F5");
-            CardBackground = ColorTools.Normalize(CardBackground, "#FFFFFF");
-            Border = ColorTools.Normalize(Border, "#D8D8D4");
-            Text = ColorTools.Normalize(Text, "#252525");
-            MutedText = ColorTools.Normalize(MutedText, "#727272");
-            Track = ColorTools.Normalize(Track, "#EAEAE7");
-            Primary = ColorTools.Normalize(Primary, "#4F8CFF");
-            Secondary = ColorTools.Normalize(Secondary, "#8A63D2");
-            Warning = ColorTools.Normalize(Warning, "#E6A23C");
-            Danger = ColorTools.Normalize(Danger, "#E45757");
+            Background = ColorTools.Normalize(Background, "#EDCCA160");
+            CardBackground = ColorTools.Normalize(CardBackground, "#FFF2D95C");
+            Border = ColorTools.Normalize(Border, "#C1945A99");
+            Text = ColorTools.Normalize(Text, "#3F2C22");
+            MutedText = ColorTools.Normalize(MutedText, "#634733");
+            Track = ColorTools.Normalize(Track, "#9B6A3638");
+            Primary = ColorTools.Normalize(Primary, "#A2542B");
+            Secondary = ColorTools.Normalize(Secondary, "#646B32");
+            Warning = ColorTools.Normalize(Warning, "#916218");
+            Danger = ColorTools.Normalize(Danger, "#A04132");
+            Backdrop = string.Equals(Backdrop, "acrylic", StringComparison.OrdinalIgnoreCase) ? "acrylic" : "none";
+            BackdropTint = CustomizationValues.NormalizeColor(BackdropTint, "#E5B87445");
         }
 
         public StyleSettings Clone()
@@ -3239,7 +3357,9 @@ namespace CodexRateMonitorNative
                 Primary = Primary,
                 Secondary = Secondary,
                 Warning = Warning,
-                Danger = Danger
+                Danger = Danger,
+                Backdrop = Backdrop,
+                BackdropTint = BackdropTint
             };
         }
     }

@@ -50,6 +50,21 @@ jobs:
         shell: pwsh
         run: ./scripts/test-customization.ps1 -CaptureDirectory .build/customization-previews
 
+      - name: Verify local task lifecycle and token accounting
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: pwsh
+        run: ./scripts/test-task-activity.ps1
+
+      - name: Verify task panel and DPI layout
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: pwsh
+        run: ./scripts/test-task-panel.ps1 -CaptureDirectory .build/task-previews
+
+      - name: Verify native glass, alpha backgrounds and fallback
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: pwsh
+        run: ./scripts/test-glass-backdrop.ps1 -CaptureDirectory .build/glass-previews
+
       - name: Verify window attachment
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: pwsh
@@ -78,6 +93,8 @@ jobs:
           path: |
             .build/customization-previews/
             .build/settings-previews/
+            .build/task-previews/
+            .build/glass-previews/
           if-no-files-found: warn
           retention-days: 7
 

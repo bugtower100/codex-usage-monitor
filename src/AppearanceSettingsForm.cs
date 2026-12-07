@@ -44,6 +44,14 @@ namespace CodexRateMonitorNative
         private decimal lastScaleInput;
         private readonly NumericUpDown opacity;
         private readonly NumericUpDown cornerRadius;
+        private readonly ComboBox backdrop;
+        private readonly NumericUpDown backgroundOpacity;
+        private readonly NumericUpDown cardOpacity;
+        private decimal lastBackgroundOpacity;
+        private decimal lastCardOpacity;
+        private readonly CheckBox taskMonitorEnabled;
+        private readonly CheckBox notifyOnCompletion;
+        private readonly CheckBox notifyOnAttention;
         private readonly NumericUpDown stackedCardWidth;
         private readonly NumericUpDown usageRowHeight;
         private readonly NumericUpDown creditsRowHeight;
@@ -95,9 +103,9 @@ namespace CodexRateMonitorNative
             root.MinimumSize = new Size(640, 0);
             root.Padding = new Padding(20, 16, 20, 8);
             root.ColumnCount = 1;
-            root.RowCount = 10;
+            root.RowCount = 12;
             root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            for (int row = 0; row < 10; row++)
+            for (int row = 0; row < 12; row++)
                 root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             content.Controls.Add(root);
 
@@ -346,6 +354,14 @@ namespace CodexRateMonitorNative
                 (decimal)(StyleSettings.MaximumScale * 100), 1, 2);
             opacity = CreateNumber(50, 100, 5, 0);
             cornerRadius = CreateNumber(0, 20, 1, 0);
+            backdrop = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 150 };
+            backdrop.Items.AddRange(new object[] { I18n.T("BackdropNone"), I18n.T("BackdropAcrylic") });
+            backdrop.SelectedIndexChanged += ControlChanged;
+            backgroundOpacity = CreateNumber(0, 100, 1, 0);
+            cardOpacity = CreateNumber(0, 100, 1, 0);
+            taskMonitorEnabled = CreateCheckBox(I18n.T("TaskMonitorEnabled"));
+            notifyOnCompletion = CreateCheckBox(I18n.T("TaskNotifyCompletion"));
+            notifyOnAttention = CreateCheckBox(I18n.T("TaskNotifyAttention"));
             stackedCardWidth = CreateNumber(180, 640, 1, 0);
             usageRowHeight = CreateNumber(24, 100, 1, 0);
             creditsRowHeight = CreateNumber(22, 120, 1, 0);
@@ -372,9 +388,11 @@ namespace CodexRateMonitorNative
 
             var colorsGroup = CreateGroup(I18n.T("Colors"));
             colorsGroup.Controls.Add(BuildColorsPanel());
-            root.Controls.Add(colorsGroup, 0, 6);
-            root.Controls.Add(BuildCustomizationGroup(), 0, 7);
-            root.Controls.Add(BuildMascotGroup(), 0, 8);
+            root.Controls.Add(BuildGlassGroup(), 0, 6);
+            root.Controls.Add(colorsGroup, 0, 7);
+            root.Controls.Add(BuildCustomizationGroup(), 0, 8);
+            root.Controls.Add(BuildMascotGroup(), 0, 9);
+            root.Controls.Add(BuildTaskGroup(), 0, 10);
 
             var hint = new Label();
             hint.Dock = DockStyle.Top;
@@ -383,7 +401,7 @@ namespace CodexRateMonitorNative
             hint.TextAlign = ContentAlignment.MiddleLeft;
             hint.ForeColor = Color.FromArgb(103, 112, 123);
             hint.Text = I18n.T("SettingsHint");
-            root.Controls.Add(hint, 0, 9);
+            root.Controls.Add(hint, 0, 11);
 
             // Keep actions visible even when the scaled content needs scrolling.
             var footer = new Panel();
@@ -691,6 +709,42 @@ namespace CodexRateMonitorNative
             return table;
         }
 
+        private Control BuildGlassGroup()
+        {
+            var group = CreateGroup(I18n.T("GlassTitle"));
+            var table = CreateCustomizationTable(3);
+            AddField(table, 0, 0, I18n.T("BackdropMode"), backdrop);
+            AddColorPicker(table, 2, 0, I18n.T("BackdropTint"), "BackdropTint");
+            table.SetColumnSpan(table.GetControlFromPosition(2, 0), 2);
+            AddField(table, 0, 1, I18n.T("BackgroundOpacity"), backgroundOpacity, "%");
+            AddField(table, 2, 1, I18n.T("CardOpacity"), cardOpacity, "%");
+            var hint = new Label { Text = I18n.T("GlassHint"), AutoSize = true,
+                Dock = DockStyle.Fill, ForeColor = Color.FromArgb(103, 112, 123),
+                Margin = new Padding(4, 8, 4, 4) };
+            table.Controls.Add(hint, 0, 2);
+            table.SetColumnSpan(hint, 4);
+            group.Controls.Add(table);
+            return group;
+        }
+
+        private Control BuildTaskGroup()
+        {
+            var group = CreateGroup(I18n.T("TaskSettingsTitle"));
+            var table = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 1, RowCount = 4,
+                Padding = new Padding(4, 4, 4, 2) };
+            table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            for (int i = 0; i < 4; i++) table.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            table.Controls.Add(taskMonitorEnabled, 0, 0);
+            table.Controls.Add(notifyOnCompletion, 0, 1);
+            table.Controls.Add(notifyOnAttention, 0, 2);
+            table.Controls.Add(new Label { Text = I18n.T("TaskSettingsHint"), AutoSize = true,
+                Dock = DockStyle.Fill, ForeColor = Color.FromArgb(103, 112, 123),
+                Margin = new Padding(4, 8, 4, 4) }, 0, 3);
+            group.Controls.Add(table);
+            return group;
+        }
+
         private Control BuildCustomizationGroup()
         {
             var group = CreateGroup(I18n.T("LayoutCountdown"));
@@ -907,9 +961,6 @@ namespace CodexRateMonitorNative
             var dark = CreateSecondaryButton(I18n.T("DarkPreset"));
             dark.Click += delegate { ApplyPreset(true); };
             presets.Controls.Add(dark);
-            var light = CreateSecondaryButton(I18n.T("LightPreset"));
-            light.Click += delegate { ApplyPreset(false); };
-            presets.Controls.Add(light);
             container.Controls.Add(presets, 0, 1);
             return container;
         }
@@ -1035,6 +1086,16 @@ namespace CodexRateMonitorNative
                 lastScaleInput = scale.Value;
                 opacity.Value = ClampDecimal((decimal)(working.Style.Opacity * 100), opacity);
                 cornerRadius.Value = ClampDecimal((decimal)working.Style.CornerRadius, cornerRadius);
+                backdrop.SelectedIndex = working.Style.Backdrop == "acrylic" ? 1 : 0;
+                backgroundOpacity.Value = ColorTools.Parse(working.Style.Background).A * 100m / 255m;
+                cardOpacity.Value = ColorTools.Parse(working.Style.CardBackground).A * 100m / 255m;
+                lastBackgroundOpacity = backgroundOpacity.Value;
+                lastCardOpacity = cardOpacity.Value;
+                taskMonitorEnabled.Checked = working.Tasks.Enabled;
+                notifyOnCompletion.Checked = working.Tasks.NotifyOnCompletion;
+                notifyOnAttention.Checked = working.Tasks.NotifyOnAttention;
+                notifyOnCompletion.Enabled = working.Tasks.Enabled;
+                notifyOnAttention.Enabled = working.Tasks.Enabled;
                 stackedCardWidth.Value = ClampDecimal((decimal)working.Layout.StackedCardWidth, stackedCardWidth);
                 usageRowHeight.Value = ClampDecimal((decimal)working.Layout.UsageRowHeight, usageRowHeight);
                 creditsRowHeight.Value = ClampDecimal((decimal)working.Layout.CreditsRowHeight, creditsRowHeight);
@@ -1133,6 +1194,24 @@ namespace CodexRateMonitorNative
             }
             working.Style.Opacity = (double)opacity.Value / 100.0;
             working.Style.CornerRadius = (double)cornerRadius.Value;
+            working.Style.Backdrop = backdrop.SelectedIndex == 1 ? "acrylic" : "none";
+            if (backgroundOpacity.Value != lastBackgroundOpacity)
+            {
+                working.Style.Background = WithOpacity(working.Style.Background, backgroundOpacity.Value);
+                lastBackgroundOpacity = backgroundOpacity.Value;
+                SetColorButton(colorButtons["Background"], working.Style.Background);
+            }
+            if (cardOpacity.Value != lastCardOpacity)
+            {
+                working.Style.CardBackground = WithOpacity(working.Style.CardBackground, cardOpacity.Value);
+                lastCardOpacity = cardOpacity.Value;
+                SetColorButton(colorButtons["CardBackground"], working.Style.CardBackground);
+            }
+            working.Tasks.Enabled = taskMonitorEnabled.Checked;
+            working.Tasks.NotifyOnCompletion = notifyOnCompletion.Checked;
+            working.Tasks.NotifyOnAttention = notifyOnAttention.Checked;
+            notifyOnCompletion.Enabled = working.Tasks.Enabled;
+            notifyOnAttention.Enabled = working.Tasks.Enabled;
             working.Layout.StackedCardWidth = (double)stackedCardWidth.Value;
             working.Layout.UsageRowHeight = (double)usageRowHeight.Value;
             working.Layout.CreditsRowHeight = (double)creditsRowHeight.Value;
@@ -1168,16 +1247,26 @@ namespace CodexRateMonitorNative
                 dialog.Color = ColorTools.Parse(GetStyleColor(property));
                 if (dialog.ShowDialog(this) != DialogResult.OK)
                     return;
+                Color previous = ColorTools.Parse(GetStyleColor(property));
                 string value = string.Format(
                     CultureInfo.InvariantCulture,
-                    "#{0:X2}{1:X2}{2:X2}",
+                    previous.A == 255 ? "#{0:X2}{1:X2}{2:X2}" : "#{0:X2}{1:X2}{2:X2}{3:X2}",
                     dialog.Color.R,
                     dialog.Color.G,
-                    dialog.Color.B);
+                    dialog.Color.B,
+                    previous.A);
                 SetStyleColor(property, value);
                 SetColorButton(button, value);
                 Preview();
             }
+        }
+
+        private static string WithOpacity(string value, decimal percent)
+        {
+            Color color = ColorTools.Parse(value);
+            int alpha = (int)Math.Round(percent * 255m / 100m);
+            return string.Format(CultureInfo.InvariantCulture, "#{0:X2}{1:X2}{2:X2}{3:X2}",
+                color.R, color.G, color.B, Math.Max(0, Math.Min(255, alpha)));
         }
 
         private void SetColorButton(Button button, string value)
@@ -1191,6 +1280,7 @@ namespace CodexRateMonitorNative
         {
             switch (property)
             {
+                case "BackdropTint": return working.Style.BackdropTint;
                 case "Background": return working.Style.Background;
                 case "CardBackground": return working.Style.CardBackground;
                 case "Border": return working.Style.Border;
@@ -1211,6 +1301,7 @@ namespace CodexRateMonitorNative
         {
             switch (property)
             {
+                case "BackdropTint": working.Style.BackdropTint = value; break;
                 case "Background": working.Style.Background = value; break;
                 case "CardBackground": working.Style.CardBackground = value; break;
                 case "Border": working.Style.Border = value; break;
@@ -1230,6 +1321,7 @@ namespace CodexRateMonitorNative
         {
             if (dark)
             {
+                working.Style.Backdrop = "none";
                 working.Style.Background = "#1E293B";
                 working.Style.CardBackground = "#273449";
                 working.Style.Border = "#64748B";
@@ -1245,36 +1337,30 @@ namespace CodexRateMonitorNative
             }
             else
             {
-                working.Style.Background = "#F7F7F5";
-                working.Style.CardBackground = "#FFFFFF";
-                working.Style.Border = "#D8D8D4";
-                working.Style.Text = "#252525";
-                working.Style.MutedText = "#727272";
-                working.Style.Track = "#EAEAE7";
-                working.Style.Primary = "#4F8CFF";
-                working.Style.Secondary = "#8A63D2";
-                working.Style.Warning = "#E6A23C";
-                working.Style.Danger = "#E45757";
-                working.Countdown.WeeklyColor = "#93600E";
-                working.Countdown.CreditsColor = "#80231B";
+                ApplyAutumnPreset();
+                return;
             }
             LoadControls();
         }
 
         private void ApplyAutumnPreset()
         {
-            working.Style.Background = "#F1C98E";
-            working.Style.CardBackground = "#FFF0D6";
-            working.Style.Border = "#B57C47";
-            working.Style.Text = "#533A2B";
-            working.Style.MutedText = "#79573C";
-            working.Style.Track = "#E4C59D";
-            working.Style.Primary = "#B85C2B";
-            working.Style.Secondary = "#6F783D";
-            working.Style.Warning = "#B67A12";
-            working.Style.Danger = "#B63E32";
-            working.Countdown.WeeklyColor = "#93600E";
-            working.Countdown.CreditsColor = "#80231B";
+            working.Style.Backdrop = "acrylic";
+            working.Style.BackdropTint = "#E5B87445";
+            working.Style.Opacity = 1;
+            working.Style.CornerRadius = 14;
+            working.Style.Background = "#EDCCA160";
+            working.Style.CardBackground = "#FFF2D95C";
+            working.Style.Border = "#C1945A99";
+            working.Style.Text = "#3F2C22";
+            working.Style.MutedText = "#634733";
+            working.Style.Track = "#9B6A3638";
+            working.Style.Primary = "#A2542B";
+            working.Style.Secondary = "#646B32";
+            working.Style.Warning = "#916218";
+            working.Style.Danger = "#A04132";
+            working.Countdown.WeeklyColor = "#7D5119";
+            working.Countdown.CreditsColor = "#90392F";
             working.Layout.StackedCardWidth = 280;
             working.Layout.UsageRowHeight = 36;
             working.Layout.CreditsRowHeight = 36;
@@ -1496,6 +1582,10 @@ namespace CodexRateMonitorNative
             using (Bitmap bitmap = OverlayRenderer.CreateBitmap(settings, PreviewSnapshot,
                 settings.ShowResetCredits ? sampleCredits : null, null, TargetDpi))
             {
+                using (Graphics overlayGraphics = Graphics.FromImage(bitmap))
+                    TaskToggleRenderer.Paint(overlayGraphics, settings, PreviewSnapshot,
+                        settings.ShowResetCredits ? sampleCredits : null, TargetDpi,
+                        I18n.Translate("TasksMenu", settings.Language), false);
                 // The real window applies opacity through the compositor. Show
                 // the same transparency against this preview's background.
                 using (var attributes = new System.Drawing.Imaging.ImageAttributes())

@@ -84,6 +84,14 @@ namespace CodexRateMonitorNative
             AddColor(values, "--secondary", s => s.Style.Secondary, (s, v) => s.Style.Secondary = v);
             AddColor(values, "--warning", s => s.Style.Warning, (s, v) => s.Style.Warning = v);
             AddColor(values, "--danger", s => s.Style.Danger, (s, v) => s.Style.Danger = v);
+            values.Add(new Variable
+            {
+                Name = "--backdrop",
+                Parse = value => ParseBackdrop(value),
+                Set = (s, value) => s.Style.Backdrop = (string)value,
+                Format = s => GlassThemeValues.NormalizeMode(s.Style.Backdrop)
+            });
+            AddColor(values, "--backdrop-tint", s => s.Style.BackdropTint, (s, v) => s.Style.BackdropTint = v);
             AddNumber(values, "--font-size", s => s.Style.FontSize, (s, v) => s.Style.FontSize = v, 10, 22, true);
             AddNumber(values, "--reset-font-size", s => s.Style.ResetFontSize, (s, v) => s.Style.ResetFontSize = v, 9, 18, true);
             values.Add(new Variable
@@ -158,6 +166,13 @@ namespace CodexRateMonitorNative
             if (!CustomizationValues.IsHexColor(value))
                 throw Error(name + "：颜色须为 #RRGGBB 或 #RRGGBBAA / Use a six- or eight-digit hex color.");
             return value;
+        }
+
+        private static string ParseBackdrop(string value)
+        {
+            if (string.Equals(value, "none", StringComparison.OrdinalIgnoreCase)) return "none";
+            if (string.Equals(value, "acrylic", StringComparison.OrdinalIgnoreCase)) return "acrylic";
+            throw Error("--backdrop：只支持 none 或 acrylic / Use none or acrylic.");
         }
 
         private static double ParseNumber(string name, string value, double minimum, double maximum, bool pixels)
