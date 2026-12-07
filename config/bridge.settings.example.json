@@ -1,3 +1,4 @@
 {
-  "realCliPath": "C:\\Users\\YOUR_NAME\\.vscode\\extensions\\openai.chatgpt-VERSION-win32-x64\\bin\\windows-x86_64\\codex.exe"
+  "realCliPath": "C:\\Users\\YOUR_NAME\\.vscode\\extensions\\openai.chatgpt-VERSION-win32-x64\\bin\\windows-x86_64\\codex.exe",
+  "followExtensionUpdates": true
 }

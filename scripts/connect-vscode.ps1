@@ -13,7 +13,13 @@ $ErrorActionPreference = 'Stop'
 
 # Parse JSONC and edit only one top-level value. No settings reserialization.
 if (-not ('CodexConnection.Jsonc' -as [type])) {
-    Add-Type -TypeDefinition @'
+    # A stale native compiler LIB path (e.g. from Fortran) can turn a
+    # harmless reference-search warning into a terminating Add-Type error.
+    # Isolate this one compilation; restore the caller's process environment.
+    $originalLib = [Environment]::GetEnvironmentVariable('LIB', 'Process')
+    try {
+        [Environment]::SetEnvironmentVariable('LIB', $null, 'Process')
+        Add-Type -TypeDefinition @'
 using System;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -162,6 +168,9 @@ namespace CodexConnection {
     }
 }
 '@
+    } finally {
+        [Environment]::SetEnvironmentVariable('LIB', $originalLib, 'Process')
+    }
 }
 
 function Get-ConnectionFullPath([string]$Path) {
@@ -282,14 +291,25 @@ function Get-ConnectionInstalledCli([string]$ExtensionsDirectory, [string]$Selec
             }
             if ($location -and [IO.Directory]::Exists($location)) { $roots += [IO.Path]::GetFullPath($location) }
         }
-        if ($roots.Count -eq 0) { throw "安装清单中没有可用的 Codex 扩展，请打开 Codex 后重试，或指定 -CliPath：$manifest" }
-    } else {
-        $roots = @()
-        if ([IO.Directory]::Exists($ExtensionsDirectory)) {
-            $roots = @(Get-ChildItem -LiteralPath $ExtensionsDirectory -Directory -Filter 'openai.chatgpt-*' | Select-Object -ExpandProperty FullName)
+    } else { $roots = @() }
+    $validated = @($roots | Sort-Object -Unique | ForEach-Object { Get-ConnectionExtensionCli $_ })
+    if ($validated.Count -gt 0) { return $validated }
+    # Some VS Code builds omit an installed extension from extensions.json.
+    # Search only the selected root and still require its package identity.
+    # Multiple candidates remain an explicit choice, not a guessed version.
+    if ([IO.Directory]::Exists($ExtensionsDirectory)) {
+        $obsolete = @()
+        $obsoleteFile = Join-Path $ExtensionsDirectory '.obsolete'
+        if ([IO.File]::Exists($obsoleteFile)) {
+            $obsolete = @(([IO.File]::ReadAllText($obsoleteFile, [Text.Encoding]::UTF8) | ConvertFrom-Json).PSObject.Properties |
+                Where-Object { $_.Value -eq $true } | Select-Object -ExpandProperty Name)
+        }
+        foreach ($directory in @(Get-ChildItem -LiteralPath $ExtensionsDirectory -Directory -Filter 'openai.chatgpt-*')) {
+            if ($directory.Name -notin $obsolete -and -not ($directory.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                Get-ConnectionExtensionCli $directory.FullName
+            }
         }
     }
-    foreach ($directory in ($roots | Sort-Object -Unique)) { Get-ConnectionExtensionCli $directory }
 }
 function New-VsCodeConnectionPlan {
     param([string]$PackageDirectory, [string]$VsCodeDirectory, [string]$SettingsPath,
@@ -368,6 +388,12 @@ function New-VsCodeConnectionPlan {
     }
     $bridgeSettings = Read-ConnectionFile (Join-Path $package 'bridge.settings.json')
     $newBridge = [CodexConnection.Jsonc]::SetString($bridgeSettings.Text, 'realCliPath', $cli, $false)
+    $profileManifest = ''
+    if ($settings.Path -match '[\\/]profiles[\\/][^\\/]+[\\/]settings\.json$') {
+        $candidate = Join-Path ([IO.Path]::GetDirectoryName($settings.Path)) 'extensions.json'
+        if ([IO.File]::Exists($candidate)) { $profileManifest = $candidate }
+    }
+    $newBridge = [CodexConnection.Jsonc]::SetString($newBridge, 'extensionManifestPath', $profileManifest, $false)
     $newSettings = [CodexConnection.Jsonc]::SetString($settings.Text, 'chatgpt.cliExecutable', $bridge, $true)
     $changes = @(
         [pscustomobject]@{ Original = $bridgeSettings; Bytes = (Get-ConnectionTextBytes $bridgeSettings $newBridge) },
