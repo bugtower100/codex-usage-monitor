@@ -391,7 +391,7 @@ namespace CodexRateMonitorNative
             footer.Height = 66;
             footer.MinimumSize = new Size(0, 66);
             footer.Padding = new Padding(20, 0, 20, 14);
-            var footerButtons = (FlowLayoutPanel)BuildButtons();
+            var footerButtons = (Panel)BuildButtons();
             footer.Controls.Add(footerButtons);
             Controls.Add(footer);
 
@@ -407,22 +407,47 @@ namespace CodexRateMonitorNative
             root.LayoutCompleted += delegate { LayoutContent(content, root); };
             footer.ClientSizeChanged += delegate { LayoutFooter(footer, footerButtons); };
             footerButtons.Layout += delegate { LayoutFooter(footer, footerButtons); };
+            footerButtons.VisibleChanged += delegate { LayoutFooter(footer, footerButtons); };
             LayoutFooter(footer, footerButtons);
             LayoutContent(content, root);
         }
 
-        private void LayoutFooter(Panel footer, FlowLayoutPanel buttons)
+        private void LayoutFooter(Panel footer, Panel buttons)
         {
             if (arrangingFooter) return;
             arrangingFooter = true;
             try
             {
-                // Measure at the fitted client width, not the previous docked
-                // button width. Large fonts can require two or three rows.
+                // Own the three action buttons' bounds. FlowLayoutPanel can
+                // report a one-row preferred height after wrapping an RTL row.
                 int width = Math.Max(1, footer.ClientSize.Width - footer.Padding.Horizontal);
-                Size preferred = buttons.GetPreferredSize(new Size(width, 0));
+                int rowRight = width - buttons.Padding.Right;
+                int rowTop = buttons.Padding.Top;
+                int rowHeight = 0;
+                bool rowHasButton = false;
+                foreach (Control button in buttons.Controls)
+                {
+                    // All three actions participate before the form is shown;
+                    // Control.Visible would inherit the hidden parent's state.
+                    Size preferred = button.GetPreferredSize(Size.Empty);
+                    Size size = new Size(Math.Max(button.MinimumSize.Width, preferred.Width),
+                        Math.Max(button.MinimumSize.Height, preferred.Height));
+                    int outerWidth = size.Width + button.Margin.Horizontal;
+                    if (rowHasButton && outerWidth > rowRight - buttons.Padding.Left)
+                    {
+                        rowTop += rowHeight;
+                        rowRight = width - buttons.Padding.Right;
+                        rowHeight = 0;
+                        rowHasButton = false;
+                    }
+                    button.Bounds = new Rectangle(rowRight - button.Margin.Right - size.Width,
+                        rowTop + button.Margin.Top, size.Width, size.Height);
+                    rowRight -= outerWidth;
+                    rowHeight = Math.Max(rowHeight, size.Height + button.Margin.Vertical);
+                    rowHasButton = true;
+                }
                 int height = Math.Max(footer.MinimumSize.Height,
-                    preferred.Height + footer.Padding.Vertical);
+                    rowTop + rowHeight + buttons.Padding.Bottom + footer.Padding.Vertical);
                 if (footer.Height != height) footer.Height = height;
             }
             finally { arrangingFooter = false; }
@@ -485,13 +510,13 @@ namespace CodexRateMonitorNative
             // Width changes can precede the dock pass. Reflow the action row
             // before using its height to fit the whole dialog.
             PerformLayout();
-            LayoutFooter(footer, (FlowLayoutPanel)footer.Controls[0]);
+            LayoutFooter(footer, (Panel)footer.Controls[0]);
             LayoutContent(content, root);
             int preferredHeight = root.Height + footer.Height + Height - ClientSize.Height;
             MaximumSize = available.Size;
             Size = new Size(Width, Math.Min(preferredHeight, available.Height));
             PerformLayout();
-            LayoutFooter(footer, (FlowLayoutPanel)footer.Controls[0]);
+            LayoutFooter(footer, (Panel)footer.Controls[0]);
             Location = new Point(
                 available.Left + (available.Width - Width) / 2,
                 available.Top + (available.Height - Height) / 2);
@@ -909,14 +934,12 @@ namespace CodexRateMonitorNative
 
         private Control BuildButtons()
         {
-            var panel = new SettingsFlowPanel();
+            var panel = new Panel();
             panel.Dock = DockStyle.Fill;
-            panel.FlowDirection = FlowDirection.RightToLeft;
-            panel.WrapContents = true;
 
             var save = new Button();
             save.Text = I18n.T("SaveClose");
-            save.AutoSize = true;
+            save.AutoSize = false;
             save.AutoSizeMode = AutoSizeMode.GrowAndShrink;
             save.MinimumSize = new Size(75, 32);
             save.Height = 32;
@@ -936,10 +959,12 @@ namespace CodexRateMonitorNative
             panel.Controls.Add(save);
 
             var cancel = CreateSecondaryButton(I18n.T("Cancel"));
+            cancel.AutoSize = false;
             cancel.Click += delegate { Close(); };
             panel.Controls.Add(cancel);
 
             var reset = CreateSecondaryButton(I18n.T("RestoreDefault"));
+            reset.AutoSize = false;
             reset.Click += delegate
             {
                 working = new MonitorSettings();

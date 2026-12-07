@@ -294,26 +294,49 @@ internal static class SettingsLayoutSmoke
                     new Rectangle(-1366, 40, 1366, 680)
                 })
                 {
-                    fit.Invoke(form, new object[] { workArea });
-                    Check(workArea.Contains(form.Bounds), "window extends outside the working area");
-                    Check(form.ClientRectangle.Contains(footer.Bounds), "footer is outside the window");
-                    VerifyContent(form);
-                    Control lastInput = (Control)formType.GetField("mascotAlignment", PrivateInstance).GetValue(form);
-                    content.ScrollControlIntoView(lastInput);
-                    Rectangle inputBounds = content.RectangleToClient(lastInput.RectangleToScreen(lastInput.ClientRectangle));
-                    Check(content.ClientRectangle.Contains(inputBounds), "last input cannot be reached by scrolling");
-                    Check(form.ClientRectangle.Contains(footer.Bounds), "scrolling moved the footer");
-                    foreach (Control input in Descendants(content).Where(delegate(Control control)
+                    try
                     {
-                        return control.Visible && (control is Button || control is RadioButton ||
-                            control is CheckBox || control is ComboBox || control is NumericUpDown);
-                    }))
-                    {
-                        content.ScrollControlIntoView(input);
-                        Rectangle bounds = content.RectangleToClient(input.RectangleToScreen(input.ClientRectangle));
-                        Check(content.ClientRectangle.Contains(bounds), "control cannot be reached by scrolling: " + input.Text);
+                        fit.Invoke(form, new object[] { workArea });
+                        Check(workArea.Contains(form.Bounds), "window extends outside the working area");
+                        Check(form.ClientRectangle.Contains(footer.Bounds), "footer is outside the window");
+                        VerifyContent(form);
+                        Control lastInput = (Control)formType.GetField("mascotAlignment", PrivateInstance).GetValue(form);
+                        content.ScrollControlIntoView(lastInput);
+                        Rectangle inputBounds = content.RectangleToClient(lastInput.RectangleToScreen(lastInput.ClientRectangle));
+                        Check(content.ClientRectangle.Contains(inputBounds), "last input cannot be reached by scrolling");
+                        Check(form.ClientRectangle.Contains(footer.Bounds), "scrolling moved the footer");
+                        foreach (Control input in Descendants(content).Where(delegate(Control control)
+                        {
+                            return control.Visible && (control is Button || control is RadioButton ||
+                                control is CheckBox || control is ComboBox || control is NumericUpDown);
+                        }))
+                        {
+                            content.ScrollControlIntoView(input);
+                            Rectangle bounds = content.RectangleToClient(input.RectangleToScreen(input.ClientRectangle));
+                            Check(content.ClientRectangle.Contains(bounds), "control cannot be reached by scrolling: " + input.Text);
+                        }
+                        content.AutoScrollPosition = Point.Empty;
                     }
-                    content.AutoScrollPosition = Point.Empty;
+                    catch (Exception ex)
+                    {
+                        string context = language + " / " + dpi + " DPI / " + mode +
+                            " / work area " + workArea + " / fitted window " + form.Bounds +
+                            " / client " + form.ClientRectangle + " / footer " + footer.Bounds;
+                        if (!string.IsNullOrEmpty(captures))
+                        {
+                            try
+                            {
+                                Capture(form, content, Path.Combine(captures,
+                                    "failure-fit-" + language + "-" + dpi + "-" + mode + "-" +
+                                    workArea.Width + "x" + workArea.Height + ".png"));
+                            }
+                            catch (Exception captureError)
+                            {
+                                Console.WriteLine("Diagnostic capture failed: " + captureError.Message);
+                            }
+                        }
+                        throw new Exception(context + ": " + ex.Message, ex);
+                    }
                 }
                 if (dpi == 192 && mode == "attach" && !string.IsNullOrEmpty(captures))
                 {
