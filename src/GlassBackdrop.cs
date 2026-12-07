@@ -121,6 +121,9 @@ namespace CodexRateMonitorNative
                 if (GlassNative.RequiresInputPassthrough(foreground.Handle))
                 {
                     ReleaseBackdrop();
+                    // This is a presentation-mode change, not a failed native
+                    // attempt. Restore immediately if styles change in place.
+                    nativeAttempted = false;
                     status = GlassBackdropStatus.InputPassthrough;
                     return;
                 }

@@ -36,6 +36,10 @@ internal static class FullscreenOverlayRegression
     [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr window, out Rect value);
     [DllImport("user32.dll", EntryPoint = "GetWindowLongW")] private static extern int GetWindowLong(IntPtr window, int index);
     [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr window, uint command);
+    [DllImport("user32.dll")] private static extern IntPtr GetParent(IntPtr window);
+    [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr window, uint flags);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(
+        IntPtr window, System.Text.StringBuilder name, int capacity);
     [DllImport("user32.dll")] private static extern IntPtr GetTopWindow(IntPtr window);
     [DllImport("user32.dll")] private static extern IntPtr MonitorFromWindow(IntPtr window, uint flags);
     [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
@@ -101,6 +105,13 @@ internal static class FullscreenOverlayRegression
     {
         target.GetType().GetField(name, Instance).SetValue(target, value);
     }
+    private static string WindowRelation(IntPtr window)
+    {
+        var name = new System.Text.StringBuilder(256);
+        GetClassName(window, name, name.Capacity);
+        return "0x" + window.ToInt64().ToString("X") + " class=" + name +
+            " visible=" + IsWindowVisible(window) + " style=0x" + GetWindowLong(window, -16).ToString("X");
+    }
     private static string NativeState(IntPtr window)
     {
         Rect bounds;
@@ -108,7 +119,9 @@ internal static class FullscreenOverlayRegression
         return "hwnd=0x" + window.ToInt64().ToString("X") + " valid=" + IsWindow(window) +
             " visible=" + IsWindowVisible(window) + " style=0x" + GetWindowLong(window, -16).ToString("X") +
             " extended=0x" + GetWindowLong(window, -20).ToString("X") +
-            " owner=0x" + GetWindow(window, 4).ToInt64().ToString("X") +
+            " owner={" + WindowRelation(GetWindow(window, 4)) + "}" +
+            " getParent={" + WindowRelation(GetParent(window)) + "}" +
+            " ancestorParent={" + WindowRelation(GetAncestor(window, 1)) + "}" +
             " bounds=" + (hasBounds ? bounds.ToString() : "unavailable");
     }
     private static string OverlayState(Form overlay)
@@ -356,16 +369,25 @@ internal static class FullscreenOverlayRegression
             fullscreen.Raise();
             Check(Full(overlay), "restored fullscreen fixture did not regain fullscreen state");
             Call(overlay, "EnsureDesktopVisible");
+            IntPtr modeSwitchHandle = overlay.Handle;
             string beforeAttachment = OverlayState(overlay);
             Set(settings, "OverlayMode", "attach");
             Call(overlay, "ApplySettings", settings);
             string afterModeChange = OverlayState(overlay);
+            Check(overlay.Handle == modeSwitchHandle,
+                "attachment style change recreated the overlay HWND: " + afterModeChange);
+            Check((GetWindowLong(overlay.Handle, -20) & 0x20) != 0,
+                "attachment mode did not enable native input passthrough: " + afterModeChange);
             Call(overlay, "AttachTo", normal.Handle);
             Check(IsWindowVisible(overlay.Handle), "fullscreen state leaked into attachment mode" +
                 "\nbefore mode change: " + beforeAttachment + "\nafter mode change: " + afterModeChange +
                 "\nafter attachment: " + OverlayState(overlay) + "\nattachment target: " + NativeState(normal.Handle));
             Set(settings, "OverlayMode", "desktop");
             Call(overlay, "ApplySettings", settings);
+            Check(overlay.Handle == modeSwitchHandle,
+                "desktop style change recreated the overlay HWND: " + OverlayState(overlay));
+            Check((GetWindowLong(overlay.Handle, -20) & 0x20) == 0,
+                "desktop mode retained native input passthrough: " + OverlayState(overlay));
             Call(overlay, "ShowDesktop");
             Check(!IsWindowVisible(overlay.Handle), "mode switch flashed overlay over fullscreen");
         }

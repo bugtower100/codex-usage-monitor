@@ -1352,7 +1352,10 @@ namespace CodexRateMonitorNative
                 Capture = false;
                 fullscreenVisibility.Reset();
                 desktopLocationInitialized = false;
-                RecreateHandle();
+                // Switching modes only changes WS_EX_TRANSPARENT. Update that
+                // style in place so a fullscreen-hidden popup keeps its native
+                // visibility/owner state and its glass observer's HWND.
+                UpdateStyles();
             }
 
             UpdateOverlayLayout();

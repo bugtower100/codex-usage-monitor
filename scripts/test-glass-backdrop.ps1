@@ -16,6 +16,7 @@ using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
+using System.Globalization;
 using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
@@ -119,8 +120,10 @@ internal static class GlassBackdropSmoke
         public bool ClickThrough;
         public void SetClickThrough(bool value)
         {
+            IntPtr previousHandle = Handle;
             ClickThrough = value;
-            RecreateHandle();
+            UpdateStyles();
+            Check(Handle == previousHandle, "click-through style update unnecessarily recreated the foreground HWND");
         }
         protected override bool ShowWithoutActivation { get { return true; } }
         protected override CreateParams CreateParams
@@ -137,8 +140,22 @@ internal static class GlassBackdropSmoke
         protected override void OnPaint(PaintEventArgs e)
         {
             if (!Pattern) return;
-            for (int x = 0; x < Width; x += 8)
-                e.Graphics.FillRectangle((x / 8) % 2 == 0 ? Brushes.Black : Brushes.White, x, 0, 8, Height);
+            // Keep slow color variation above and behind the narrow stripes.
+            // Blurring black/white stripes alone produces a flat grey surface,
+            // indistinguishable from an opaque/inactive system backdrop.
+            using (var gradient = new LinearGradientBrush(ClientRectangle, Color.Black, Color.White, 0f))
+            {
+                gradient.InterpolationColors = new ColorBlend
+                {
+                    Colors = new Color[] { Color.FromArgb(164, 46, 26), Color.FromArgb(255, 201, 96), Color.FromArgb(24, 99, 154) },
+                    Positions = new float[] { 0f, 0.5f, 1f }
+                };
+                e.Graphics.FillRectangle(gradient, ClientRectangle);
+            }
+            using (var light = new SolidBrush(Color.FromArgb(72, Color.White)))
+            using (var dark = new SolidBrush(Color.FromArgb(72, Color.Black)))
+                for (int x = 0; x < Width; x += 4)
+                    e.Graphics.FillRectangle((x / 4) % 2 == 0 ? light : dark, x, Height / 2, 4, Height - Height / 2);
         }
     }
 
@@ -148,6 +165,59 @@ internal static class GlassBackdropSmoke
         using (Graphics graphics = Graphics.FromImage(bitmap))
             graphics.CopyFromScreen(foreground.Location, Point.Empty, foreground.Size);
         return bitmap;
+    }
+
+    private static double[] AverageColor(Bitmap image, Rectangle area)
+    {
+        double[] channels = new double[3];
+        for (int y = area.Top; y < area.Bottom; y++)
+            for (int x = area.Left; x < area.Right; x++)
+            {
+                Color pixel = image.GetPixel(x, y);
+                channels[0] += pixel.R;
+                channels[1] += pixel.G;
+                channels[2] += pixel.B;
+            }
+        for (int i = 0; i < channels.Length; i++) channels[i] /= area.Width * area.Height;
+        return channels;
+    }
+
+    private static double WideColorDifference(Bitmap image, Rectangle panel)
+    {
+        double[] left = AverageColor(image, new Rectangle(panel.Left + 24, panel.Top + 20, 20, 12));
+        double[] right = AverageColor(image, new Rectangle(panel.Right - 44, panel.Top + 20, 20, 12));
+        return (Math.Abs(left[0] - right[0]) + Math.Abs(left[1] - right[1]) + Math.Abs(left[2] - right[2])) / 3d;
+    }
+
+    private static double FineStripeContrast(Bitmap image, Rectangle panel)
+    {
+        Rectangle area = new Rectangle(panel.Left + 24, panel.Bottom - 26, panel.Width - 48, 8);
+        double total = 0;
+        for (int y = area.Top; y < area.Bottom; y++)
+            for (int x = area.Left + 1; x < area.Right; x++)
+            {
+                Color previous = image.GetPixel(x - 1, y);
+                Color current = image.GetPixel(x, y);
+                total += Math.Abs(previous.R - current.R) + Math.Abs(previous.G - current.G) + Math.Abs(previous.B - current.B);
+            }
+        return total / ((area.Width - 1) * area.Height * 3d);
+    }
+
+    private static void ReportVisualDiagnostic(Bitmap before, Bitmap requested, Rectangle panel)
+    {
+        double wideBefore = WideColorDifference(before, panel), wideAfter = WideColorDifference(requested, panel);
+        double fineBefore = FineStripeContrast(before, panel), fineAfter = FineStripeContrast(requested, panel);
+        Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
+            "INFO visual samples (RGB levels, 0..255): wide-color separation {0:F2} -> {1:F2}; fine-stripe contrast {2:F2} -> {3:F2}.",
+            wideBefore, wideAfter, fineBefore, fineAfter));
+        if (wideBefore < 12 || fineBefore < 4)
+            Console.WriteLine("INCONCLUSIVE visual reference lacks sufficient color/stripe contrast; this desktop cannot establish a blur result.");
+        else if (wideAfter < 4)
+            Console.WriteLine("INCONCLUSIVE requested capture is spatially uniform at the wide-color samples; an opaque/inactive system fallback remains possible. Translucent blur is not visually confirmed.");
+        else if (wideAfter / wideBefore > 0.1 && fineAfter / fineBefore < (wideAfter / wideBefore) * 0.6)
+            Console.WriteLine("INFO capture is consistent with translucent blur: wide background colors remain while narrow stripes are attenuated more strongly. This is a capture observation, not a native API guarantee or a required CI gate.");
+        else
+            Console.WriteLine("INCONCLUSIVE capture does not distinguish translucent blur from simple tint/opacity; inspect the paired images on an interactive desktop.");
     }
 
     private static void PresentForeground(Form foreground, Rectangle panel, float radius)
@@ -266,7 +336,12 @@ internal static class GlassBackdropSmoke
                 CheckHitTarget(corner, pattern.Handle, "material intercepted input through the transparent rounded corner");
                 Check(GetForegroundWindow() == initialFocus, "enabling material stole focus");
                 if (!string.IsNullOrEmpty(captures))
-                    using (Bitmap image = Capture(foreground)) image.Save(Path.Combine(captures, "glass-native-requested.png"));
+                    using (Bitmap image = Capture(foreground))
+                    using (var before = new Bitmap(Path.Combine(captures, "glass-native-disabled.png")))
+                    {
+                        image.Save(Path.Combine(captures, "glass-native-requested.png"));
+                        ReportVisualDiagnostic(before, image, panel);
+                    }
                 foreground.Location = new Point(foreground.Left + 24, foreground.Top + 12);
                 Pump();
                 NativeRect rect;
@@ -307,7 +382,7 @@ internal static class GlassBackdropSmoke
                 Pump();
                 Check(!IsWindow(material), "material HWND leaked after foreground disposal");
                 Console.WriteLine("PASS desktop native material lifecycle: " + status + "; no activation/input interception, transparent corners, move, geometry, native hide/show and disposal.");
-                Console.WriteLine("INFO API acceptance is not visual proof of blur. Compare the two stripe captures on an interactive Windows desktop.");
+                Console.WriteLine("INFO API acceptance is not visual proof of blur. Compare wide background colors and narrow stripes in both captures on an interactive Windows desktop.");
             }
             finally { ((IDisposable)controller).Dispose(); }
         }
