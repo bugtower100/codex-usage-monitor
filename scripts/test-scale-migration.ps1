@@ -38,9 +38,10 @@ internal static class ScaleMigrationTest
     private static void Check(bool value,string name) { if(!value) throw new Exception(name); assertions++; }
     private static object Parse(string text) {
         object settings = Settings.GetMethod("Parse",Static).Invoke(null,new object[]{text});
-        // Isolate legacy scale migration from the new optional footer/material.
+        // Isolate legacy scale migration from optional footer/material/ornament.
         Set(Get(settings,"Tasks"),"Enabled",false);
         Set(Get(settings,"Style"),"Backdrop","none");
+        Set(Get(settings,"Style"),"Ornament","none");
         return settings;
     }
     private static double Scale(object settings) { return (double)Get(Get(settings,"Style"),"Scale"); }
@@ -69,7 +70,20 @@ internal static class ScaleMigrationTest
         object fresh=Activator.CreateInstance(Settings,true);
         Set(Get(fresh,"Tasks"),"Enabled",false);
         Check(Scale(fresh)==1 && (int)Get(Get(fresh,"Style"),"ScaleBasisVersion")==2,"new settings must be current-basis 100%");
-        Check(Pixels(fresh,96,true)==new Size(597,34),"new 100% must retain the 85% scale factor with equal-width credit cards");
+        Check((string)Get(Get(fresh,"Style"),"Ornament")=="botanical", "fresh defaults must enable the botanical header");
+        Check(Pixels(fresh,96,true)==new Size(597,54),"new 100% must retain the 85% scale factor including the 24-pixel botanical header");
+        Set(Get(fresh,"Style"),"Ornament","none");
+        Check(Pixels(fresh,96,true)==new Size(597,34),"undecorated 100% must retain the original 85% geometry");
+        foreach(bool botanical in new[]{false,true})
+        foreach(string lines in new[]{"1","2"}) foreach(bool credits in new[]{false,true})
+        foreach(int dpi in new[]{96,144,192}) {
+            Set(Get(fresh,"Style"),"Ornament",botanical?"botanical":"none"); Set(fresh,"DisplayLines",lines);
+            int width=lines=="2"?252:credits?702:470;
+            int height=(lines=="2"?credits?106:78:40)+(botanical?24:0);
+            float factor=(float)(0.85*dpi/96d);
+            Check(Pixels(fresh,dpi,credits)==new Size((int)Math.Round(width*factor),(int)Math.Round(height*factor)),
+                "fresh scale and ornament geometry disagree at "+dpi+" DPI / "+lines+" / "+botanical);
+        }
         foreach(double legacy in new[]{0.75,0.82,0.85,1d,1.35,1.5}) {
             object settings=Parse(Legacy(legacy));double scale=Scale(settings);
             Check(Math.Abs(scale*0.85-legacy)<1e-12,"migration changed effective scale "+legacy);

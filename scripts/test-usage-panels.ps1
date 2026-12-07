@@ -39,12 +39,20 @@ internal static class UsagePanelsRegression
     private static object Call(object value, string name, params object[] args) { return value.GetType().GetMethod(name).Invoke(value, args); }
     private static object Static(Type type, string name, params object[] args) { return type.GetMethod(name).Invoke(null, args); }
     // Exact bar colors and red/blue glyph masks require an opaque, neutral
-    // fixture palette. Glass and autumn defaults have their own regression tests.
+    // fixture palette. Glass and botanical defaults have their own regression tests.
     private static void ConfigureQuotaFixture(object settings)
     {
         Set(Get(settings, "Tasks"), "Enabled", false);
         object style = Get(settings, "Style");
         Set(style, "Backdrop", "none");
+        Set(style, "Ornament", "none");
+        Set(style, "HeadingFontFamily", "");
+        Set(style, "HeadingFontWeight", 700);
+        // This fixture measures the original flat cards and UI-font glyphs;
+        // newer default gradients and heading faces are tested independently.
+        foreach (string component in new[] { "BackgroundEnd", "CardBackgroundEnd", "TaskCardBackground",
+            "TaskRowBackground", "StatisticsBackground", "TaskTokenText", "Divider", "SurfaceHighlight" })
+            Set(style, component, "inherit");
         Set(style, "Background", "#F7F7F5");
         Set(style, "CardBackground", "#FFFFFF");
         Set(style, "Border", "#D8D8D4");
@@ -94,11 +102,12 @@ internal static class UsagePanelsRegression
     {
         return (Bitmap)Static(rendererType, "CreateBitmap", settings, snapshot, credits, null, dpi);
     }
-    private static Size Expected(string lines, int windows, bool credits, int dpi, double scale)
+    private static Size Expected(string lines, int windows, bool credits, int dpi, double scale, bool botanical = false)
     {
         bool full = windows == 3;
         int width = lines == "2" ? 252 : (full ? (credits ? 702 : 470) : (credits ? 470 : 238));
         int height = lines == "2" ? (full ? (credits ? 106 : 78) : (credits ? 67 : 39)) : 40;
+        height += botanical ? 24 : 0; // Reserved top band is part of the scaled logical surface.
         float factor = (float)(scale * 0.85 * dpi / 96d);
         return new Size((int)Math.Round(width * factor), (int)Math.Round(height * factor));
     }
@@ -271,6 +280,37 @@ internal static class UsagePanelsRegression
             }
         }
     }
+    private static void BotanicalGeometryAndPreview()
+    {
+        // The full language/availability matrix above retains undecorated
+        // geometry. This smaller matrix verifies the exact new 24-pixel band
+        // at the manual/DPI extremes, including collapsed weekly-only cards.
+        foreach (string lines in new[] { "1", "2" })
+        foreach (int windows in new[] { 2, 3 })
+        foreach (bool creditsVisible in new[] { false, true })
+        foreach (int dpi in new[] { 96, 192 })
+        foreach (double scale in new[] { 0.5, 2d })
+        {
+            object settings = Settings("en", lines);
+            Set(Get(settings, "Style"), "Ornament", "botanical");
+            Set(Get(settings, "Style"), "Scale", scale);
+            Set(settings, "ShowResetCredits", creditsVisible);
+            object snapshot = Snapshot(windows, true);
+            using (var preview = (Control)Activator.CreateInstance(previewType, true))
+            {
+                object credits = Field(preview, "sampleCredits");
+                Size expected = Expected(lines, windows, creditsVisible, dpi, scale, true);
+                using (Bitmap bitmap = Render(settings, snapshot, credits, dpi))
+                    Check(bitmap.Size == expected, "Botanical adaptive bitmap must include exactly 24 logical pixels: " +
+                        lines + "," + windows + "," + dpi + "," + scale + ": " + bitmap.Size + " vs " + expected);
+                Set(preview, "Settings", settings); Set(preview, "TargetDpi", dpi);
+                Call(preview, "SetUsageSnapshot", snapshot);
+                preview.Size = new Size(expected.Width + 80, expected.Height + 128);
+                Check(((Rectangle)Call(preview, "GetOverlayBounds")).Size == expected,
+                    "Botanical preview does not match the independent adaptive size expectation");
+            }
+        }
+    }
     private static void CreditProgress(string captures)
     {
         DateTime now = DateTime.Now;
@@ -407,9 +447,15 @@ internal static class UsagePanelsRegression
             Call(overlay, "SetSnapshot", Snapshot(3, true));
             Call(overlay, "AttachTo", target.Handle);
             Rect initial; GetWindowRect(overlay.Handle, out initial);
+            Rectangle initialManaged = overlay.Bounds;
             Call(overlay, "SetSnapshot", Snapshot(2, true));
             Rect collapsed; GetWindowRect(overlay.Handle, out collapsed);
-            Check(initial.Right == collapsed.Right && initial.Bottom == collapsed.Bottom, "Collapsing panels moved the bottom-right attachment anchor");
+            Check(initial.Right == collapsed.Right && initial.Bottom == collapsed.Bottom,
+                "Collapsing panels moved the bottom-right attachment anchor; initial native=" +
+                Rectangle.FromLTRB(initial.Left, initial.Top, initial.Right, initial.Bottom) +
+                " managed=" + initialManaged + "; collapsed native=" +
+                Rectangle.FromLTRB(collapsed.Left, collapsed.Top, collapsed.Right, collapsed.Bottom) +
+                " managed=" + overlay.Bounds + " client=" + overlay.ClientRectangle);
             Check(collapsed.Bottom - collapsed.Top < initial.Bottom - initial.Top, "Stacked Pro layout did not reduce height");
             Set(settings, "UsagePanels", "all"); Call(overlay, "ApplySettings", settings);
             Rect restored; GetWindowRect(overlay.Handle, out restored);
@@ -440,7 +486,7 @@ internal static class UsagePanelsRegression
             overlayType = assembly.GetType("CodexRateMonitorNative.OverlayForm", true);
             string captures = args.Length > 1 ? args[1] : "";
             if (!string.IsNullOrEmpty(captures)) Directory.CreateDirectory(captures);
-            SettingsAndControls(); StateTransitions(); GeometryAndPreview(captures); CreditProgress(captures); CreditCountdownColors(captures); AttachmentAnchors();
+            SettingsAndControls(); StateTransitions(); GeometryAndPreview(captures); BotanicalGeometryAndPreview(); CreditProgress(captures); CreditCountdownColors(captures); AttachmentAnchors();
             Console.WriteLine("PASS " + checks + " usage-panel assertions: full/partial reads, errors, account changes, tray output, 3 languages, rows, credits, DPI/scale, previews and corner defaults/anchors.");
         }
         catch (Exception error)

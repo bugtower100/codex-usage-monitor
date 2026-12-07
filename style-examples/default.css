@@ -1,0 +1,46 @@
+/* 默认预设 · 新艺术风：清透象牙色、植物绿与细金线。
+   Default preset · Art Nouveau. Native static vector ornament, no animation.
+   Import with the version supporting heading-font-family and ornament. */
+:root {
+  --backdrop: none;
+  --backdrop-tint: #E8EED630;
+  --background: #F5F2E8C0;
+  --background-end: #EAF0E3B8;
+  --card-background: #FFFFFF42;
+  --card-background-end: #FFFDF328;
+  --task-card-background: #FFFDF35C;
+  --task-row-background: #58704A10;
+  --statistics-background: #FFFFFF48;
+  --task-token-text: #294531;
+  --divider: #85936A36;
+  --surface-highlight: #FFFFFF80;
+  --border: #A58C5272;
+  --text: #283E31;
+  --muted-text: #4C5C4F;
+  --track: #78876B26;
+  --primary: #52734B;
+  --secondary: #496640;
+  --warning: #8A3F12;
+  --danger: #9A3E38;
+  --weekly-countdown-color: #76380E;
+  --credits-countdown-color: #64201E;
+  --font-size: 15px;
+  --reset-font-size: 11px;
+  --font-family: "Microsoft JhengHei UI";
+  --heading-font-family: "LXGW WenKai Lite Medium";
+  --heading-font-weight: 400;
+  --ornament: botanical;
+  --corner-radius: 14px;
+  --opacity: 1;
+  --scale: 1.13;
+  --stacked-card-width: 280px;
+  --usage-row-height: 36px;
+  --credits-row-height: 36px;
+  --row-gap: 6px;
+  --weekly-warning-hours: 8;
+  --credits-warning-hours: 24;
+  --mascot-height: 100px;
+  --mascot-max-width: 260px;
+  --mascot-gap: 0px;
+  --mascot-alignment: center;
+}

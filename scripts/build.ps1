@@ -78,12 +78,15 @@ $sources = @(
     (Join-Path $repoRoot 'src\AppearanceSettingsForm.cs'),
     (Join-Path $repoRoot 'src\DpiAwareDialog.cs'),
     (Join-Path $repoRoot 'src\OverlayRenderer.cs'),
+    (Join-Path $repoRoot 'src\BundledHeadingFont.cs'),
     (Join-Path $repoRoot 'src\CustomizationSettings.cs'),
     (Join-Path $repoRoot 'src\ThemeCss.cs'),
     (Join-Path $repoRoot 'src\GlassBackdrop.cs'),
     (Join-Path $repoRoot 'src\TaskMonitorSettings.cs'),
     (Join-Path $repoRoot 'src\TaskActivityMonitor.cs'),
-    (Join-Path $repoRoot 'src\TaskPanelForm.cs'),
+    (Join-Path $repoRoot 'src\LiveTaskStatus.cs'),
+    (Join-Path $repoRoot 'src\TaskDrawerRenderer.cs'),
+    (Join-Path $repoRoot 'src\OverlayTaskDrawer.cs'),
     (Join-Path $repoRoot 'src\TaskToggleRenderer.cs'),
     (Join-Path $repoRoot 'src\MonitorTasks.cs'),
     (Join-Path $repoRoot 'src\OverlayLayout.cs'),
@@ -117,8 +120,50 @@ if ($LASTEXITCODE -ne 0) {
     throw "C# compilation failed with exit code $LASTEXITCODE."
 }
 
+# Optional transparent relay for the Windows-native VS Code extension. It is
+# shipped beside the monitor but never enabled or configured automatically.
+$bridgeExe = Join-Path $outputPath 'CodexMonitorBridge.exe'
+& $csc /nologo /target:exe /optimize+ /platform:anycpu "/out:$bridgeExe" `
+    /reference:System.dll /reference:System.Core.dll /reference:System.Web.Extensions.dll `
+    (Join-Path $repoRoot 'src\CodexStatusBridge.cs') $assemblyInfo
+if ($LASTEXITCODE -ne 0) { throw 'Codex status bridge compilation failed.' }
+
+# The default heading face is pinned and hash-checked, then loaded privately by
+# the monitor. Keep downloads outside the cleaned build/output directories.
+$fontManifestPath = Join-Path $repoRoot 'assets\fonts\wenkai-manifest.json'
+$fontManifest = Get-Content -LiteralPath $fontManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+$fontCache = Join-Path $repoRoot ('.build\font-cache\wenkai-' + $fontManifest.version)
+New-Item -ItemType Directory -Path $fontCache -Force | Out-Null
+$fontSource = Join-Path $fontCache $fontManifest.file
+$fontValid = (Test-Path -LiteralPath $fontSource) -and
+    ((Get-FileHash -LiteralPath $fontSource -Algorithm SHA256).Hash -eq $fontManifest.sha256)
+if (-not $fontValid) {
+    $fontDownload = Join-Path $fontCache ([Guid]::NewGuid().ToString('N') + '.tmp')
+    try {
+        Invoke-WebRequest -Uri $fontManifest.url -OutFile $fontDownload -UseBasicParsing -TimeoutSec 120
+        if ((Get-Item -LiteralPath $fontDownload).Length -ne $fontManifest.bytes -or
+            (Get-FileHash -LiteralPath $fontDownload -Algorithm SHA256).Hash -ne $fontManifest.sha256) {
+            throw 'The downloaded heading font does not match the pinned release.'
+        }
+        Move-Item -LiteralPath $fontDownload -Destination $fontSource -Force
+    } finally {
+        if (Test-Path -LiteralPath $fontDownload) { Remove-Item -LiteralPath $fontDownload -Force }
+    }
+}
+$fontLicense = Join-Path (Split-Path $fontManifestPath -Parent) $fontManifest.license
+if ((Get-FileHash -LiteralPath $fontLicense -Algorithm SHA256).Hash -ne $fontManifest.licenseSha256) {
+    throw 'The heading-font license does not match the pinned release.'
+}
+$fontOutput = Join-Path $outputPath 'resources\fonts'
+New-Item -ItemType Directory -Path $fontOutput -Force | Out-Null
+Copy-Item -LiteralPath $fontSource -Destination (Join-Path $fontOutput $fontManifest.file)
+Copy-Item -LiteralPath $fontLicense -Destination (Join-Path $fontOutput $fontManifest.license)
+Copy-Item -LiteralPath $fontManifestPath -Destination (Join-Path $fontOutput 'wenkai-manifest.json')
+
 Copy-Item -LiteralPath (Join-Path $repoRoot 'src\app.config') -Destination ($exe + '.config')
+Copy-Item -LiteralPath (Join-Path $repoRoot 'src\app.config') -Destination ($bridgeExe + '.config')
 Copy-Item -LiteralPath (Join-Path $repoRoot 'config\settings.default.json') -Destination (Join-Path $outputPath 'settings.json')
+Copy-Item -LiteralPath (Join-Path $repoRoot 'config\bridge.settings.example.json') -Destination (Join-Path $outputPath 'bridge.settings.example.json')
 Copy-Item -LiteralPath (Join-Path $repoRoot 'style-examples') -Destination (Join-Path $outputPath 'style-examples') -Recurse
 New-Item -ItemType Directory -Path (Join-Path $outputPath 'assets') -Force | Out-Null
 Copy-Item -LiteralPath (Join-Path $repoRoot 'assets\logo.png') -Destination (Join-Path $outputPath 'assets\logo.png')
@@ -130,6 +175,8 @@ Copy-Item -LiteralPath (Join-Path $repoRoot 'SECURITY.md') -Destination (Join-Pa
 New-Item -ItemType Directory -Path (Join-Path $outputPath 'docs') -Force | Out-Null
 Copy-Item -LiteralPath (Join-Path $repoRoot 'docs\usage-refresh.md') -Destination (Join-Path $outputPath 'docs\usage-refresh.md')
 Copy-Item -LiteralPath (Join-Path $repoRoot 'docs\customization.zh-CN.md') -Destination (Join-Path $outputPath 'docs\customization.zh-CN.md')
+Copy-Item -LiteralPath (Join-Path $repoRoot 'docs\third-party-fonts.md') -Destination (Join-Path $outputPath 'docs\third-party-fonts.md')
+Copy-Item -LiteralPath (Join-Path $repoRoot 'docs\real-time-status.zh-CN.md') -Destination (Join-Path $outputPath 'docs\real-time-status.zh-CN.md')
 Copy-Item -LiteralPath (Join-Path $repoRoot 'docs\issue-6-dpi-regression.md') -Destination (Join-Path $outputPath 'docs\issue-6-dpi-regression.md')
 foreach ($screenshot in @(
     'appearance-settings-reset-credits-zh-cn.png',
@@ -142,7 +189,11 @@ foreach ($screenshot in @(
 }
 
 $hash = Get-FileHash -LiteralPath $exe -Algorithm SHA256
-"$($hash.Hash.ToLowerInvariant())  CodexRateMonitor.exe" |
+$bridgeHash = Get-FileHash -LiteralPath $bridgeExe -Algorithm SHA256
+@("$($hash.Hash.ToLowerInvariant())  CodexRateMonitor.exe",
+  "$($bridgeHash.Hash.ToLowerInvariant())  CodexMonitorBridge.exe",
+  "$($fontManifest.sha256)  resources/fonts/$($fontManifest.file)",
+  "$($fontManifest.licenseSha256)  resources/fonts/$($fontManifest.license)") |
     Set-Content -LiteralPath (Join-Path $outputPath 'SHA256SUMS.txt') -Encoding ASCII
 
 if ($Package) {

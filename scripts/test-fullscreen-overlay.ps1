@@ -132,7 +132,8 @@ internal static class FullscreenOverlayRegression
             glass.GetType().GetProperty("Status").GetValue(glass, null) + " / " +
             NativeState((IntPtr)glass.GetType().GetProperty("BackdropHandle").GetValue(glass, null));
         return NativeState(overlay.IsHandleCreated ? overlay.Handle : IntPtr.Zero) +
-            " managedVisible=" + overlay.Visible + " mode=" + Field(overlay, "overlayMode") +
+            " managedVisible=" + overlay.Visible + " managedBounds=" + overlay.Bounds +
+            " managedClient=" + overlay.ClientRectangle + " mode=" + Field(overlay, "overlayMode") +
             " suppressed=" + visibility.GetType().GetProperty("Suppressed").GetValue(visibility, null) +
             " attached=0x" + ((IntPtr)Field(overlay, "attachedWindow")).ToInt64().ToString("X") +
             " material={" + material + "}";
@@ -357,7 +358,7 @@ internal static class FullscreenOverlayRegression
             Call(overlay, "ShowDesktop");
             bool onScreen = false;
             foreach (Screen connected in Screen.AllScreens) onScreen |= connected.Bounds.IntersectsWith(overlay.Bounds);
-            Check(onScreen, "invalidated monitor position was not recovered");
+            Check(onScreen, "invalidated monitor position was not recovered; " + OverlayState(overlay));
 
             using (var maximized = new Fixture(normalBounds, true))
             {

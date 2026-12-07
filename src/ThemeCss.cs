@@ -51,7 +51,7 @@ namespace CodexRateMonitorNative
             var output = new StringBuilder();
             output.Append("/* 仅支持以下 :root 主题变量，不是完整 CSS。\n");
             output.Append("   Supported theme variables only; not a full CSS stylesheet.\n");
-            output.Append("   Colors: #RRGGBB or #RRGGBBAA. */\n:root {\n");
+            output.Append("   Colors: #RRGGBB or #RRGGBBAA; component colors also accept inherit. */\n:root {\n");
             foreach (Variable variable in Variables)
             {
                 string value = variable.Format(snapshot);
@@ -76,6 +76,14 @@ namespace CodexRateMonitorNative
             var values = new List<Variable>();
             AddColor(values, "--background", s => s.Style.Background, (s, v) => s.Style.Background = v);
             AddColor(values, "--card-background", s => s.Style.CardBackground, (s, v) => s.Style.CardBackground = v);
+            AddSurfaceColor(values, "--background-end", s => s.Style.BackgroundEnd, (s, v) => s.Style.BackgroundEnd = v);
+            AddSurfaceColor(values, "--card-background-end", s => s.Style.CardBackgroundEnd, (s, v) => s.Style.CardBackgroundEnd = v);
+            AddSurfaceColor(values, "--task-card-background", s => s.Style.TaskCardBackground, (s, v) => s.Style.TaskCardBackground = v);
+            AddSurfaceColor(values, "--task-row-background", s => s.Style.TaskRowBackground, (s, v) => s.Style.TaskRowBackground = v);
+            AddSurfaceColor(values, "--statistics-background", s => s.Style.StatisticsBackground, (s, v) => s.Style.StatisticsBackground = v);
+            AddSurfaceColor(values, "--task-token-text", s => s.Style.TaskTokenText, (s, v) => s.Style.TaskTokenText = v);
+            AddSurfaceColor(values, "--divider", s => s.Style.Divider, (s, v) => s.Style.Divider = v);
+            AddSurfaceColor(values, "--surface-highlight", s => s.Style.SurfaceHighlight, (s, v) => s.Style.SurfaceHighlight = v);
             AddColor(values, "--border", s => s.Style.Border, (s, v) => s.Style.Border = v);
             AddColor(values, "--text", s => s.Style.Text, (s, v) => s.Style.Text = v);
             AddColor(values, "--muted-text", s => s.Style.MutedText, (s, v) => s.Style.MutedText = v);
@@ -100,6 +108,29 @@ namespace CodexRateMonitorNative
                 Parse = value => ParseFontFamily(value),
                 Set = (s, value) => s.Style.FontFamily = (string)value,
                 Format = s => QuoteFontFamily(s.Style.FontFamily)
+            });
+            values.Add(new Variable
+            {
+                Name = "--heading-font-family",
+                Parse = value => string.Equals(value, "inherit", StringComparison.OrdinalIgnoreCase) ? "" : ParseFontFamily(value),
+                Set = (s, value) => s.Style.HeadingFontFamily = (string)value,
+                Format = s => string.IsNullOrWhiteSpace(s.Style.HeadingFontFamily) ||
+                    string.Equals(s.Style.HeadingFontFamily, "inherit", StringComparison.OrdinalIgnoreCase)
+                    ? "inherit" : QuoteFontFamily(s.Style.HeadingFontFamily)
+            });
+            values.Add(new Variable
+            {
+                Name = "--heading-font-weight",
+                Parse = value => ParseHeadingFontWeight(value),
+                Set = (s, value) => s.Style.HeadingFontWeight = (int)value,
+                Format = s => s.Style.HeadingFontWeight == 400 ? "400" : "700"
+            });
+            values.Add(new Variable
+            {
+                Name = "--ornament",
+                Parse = value => ParseOrnament(value),
+                Set = (s, value) => s.Style.Ornament = (string)value,
+                Format = s => string.Equals(s.Style.Ornament, "botanical", StringComparison.OrdinalIgnoreCase) ? "botanical" : "none"
             });
             AddNumber(values, "--corner-radius", s => s.Style.CornerRadius, (s, v) => s.Style.CornerRadius = v, 0, 20, true);
             AddNumber(values, "--opacity", s => s.Style.Opacity, (s, v) => s.Style.Opacity = v, 0.5, 1, false);
@@ -148,6 +179,19 @@ namespace CodexRateMonitorNative
             });
         }
 
+        private static void AddSurfaceColor(List<Variable> values, string name,
+            Func<MonitorSettings, string> get, Action<MonitorSettings, string> set)
+        {
+            values.Add(new Variable
+            {
+                Name = name,
+                Parse = value => string.Equals(value, "inherit", StringComparison.OrdinalIgnoreCase)
+                    ? "inherit" : ParseColor(name, value),
+                Set = (settings, value) => set(settings, (string)value),
+                Format = settings => string.IsNullOrWhiteSpace(get(settings)) ? "inherit" : get(settings)
+            });
+        }
+
         private static void AddNumber(List<Variable> values, string name,
             Func<MonitorSettings, double> get, Action<MonitorSettings, double> set,
             double minimum, double maximum, bool pixels)
@@ -173,6 +217,20 @@ namespace CodexRateMonitorNative
             if (string.Equals(value, "none", StringComparison.OrdinalIgnoreCase)) return "none";
             if (string.Equals(value, "acrylic", StringComparison.OrdinalIgnoreCase)) return "acrylic";
             throw Error("--backdrop：只支持 none 或 acrylic / Use none or acrylic.");
+        }
+
+        private static int ParseHeadingFontWeight(string value)
+        {
+            if (value == "400" || string.Equals(value, "normal", StringComparison.OrdinalIgnoreCase)) return 400;
+            if (value == "700" || string.Equals(value, "bold", StringComparison.OrdinalIgnoreCase)) return 700;
+            throw Error("--heading-font-weight：只支持 normal、bold、400 或 700 / Use normal, bold, 400, or 700.");
+        }
+
+        private static string ParseOrnament(string value)
+        {
+            if (string.Equals(value, "none", StringComparison.OrdinalIgnoreCase)) return "none";
+            if (string.Equals(value, "botanical", StringComparison.OrdinalIgnoreCase)) return "botanical";
+            throw Error("--ornament：只支持 none 或 botanical / Use none or botanical.");
         }
 
         private static double ParseNumber(string name, string value, double minimum, double maximum, bool pixels)

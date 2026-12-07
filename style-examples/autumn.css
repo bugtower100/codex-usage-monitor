@@ -1,24 +1,36 @@
-/* 秋日玻璃：从外观设置导入。需要支持原生背景效果的程序版本。
-   Autumn glass. Requires native-backdrop support; supported :root variables only. */
+/* 浅秋羊皮纸 · 原生磨砂对照。文字不透明，各区域独立透光。
+   Light parchment autumn · native acrylic comparison. Static gradients and fine edges only.
+   Requires component-theme support; import from appearance settings. */
 :root {
+  --heading-font-family: inherit;
+  --heading-font-weight: 700;
+  --ornament: none;
   --backdrop: acrylic;
-  --backdrop-tint: #E5B87445;
-  --background: #EDCCA160;
-  --card-background: #FFF2D95C;
-  --border: #C1945A99;
-  --text: #3F2C22;
-  --muted-text: #634733;
-  --track: #9B6A3638;
-  --primary: #A2542B;
-  --secondary: #646B32;
-  --warning: #916218;
-  --danger: #A04132;
-  --weekly-countdown-color: #7D5119;
-  --credits-countdown-color: #90392F;
+  --backdrop-tint: #F5D89A30;
+  --background: #F7E6C99C;
+  --card-background: #FFF1D866;
+  --background-end: #F4E0BF9C;
+  --card-background-end: #FFF1D844;
+  --task-card-background: #FFF1D866;
+  --task-row-background: #9A79431A;
+  --statistics-background: #FFF1D858;
+  --task-token-text: #30291F;
+  --divider: #9A794340;
+  --surface-highlight: #FFFDF36B;
+  --border: #C7A06470;
+  --text: #30291F;
+  --muted-text: #3C3327;
+  --track: #9A794329;
+  --primary: #7A5833;
+  --secondary: #65704A;
+  --warning: #8B410B;
+  --danger: #A13E34;
+  --weekly-countdown-color: #76380E;
+  --credits-countdown-color: #64201E;
   --font-size: 15px;
   --reset-font-size: 11px;
   --font-family: "Microsoft JhengHei UI";
-  --corner-radius: 14px;
+  --corner-radius: 12px;
   --opacity: 1;
   --scale: 1.13;
   --stacked-card-width: 280px;

@@ -91,8 +91,13 @@ internal static class GlassBackdropSmoke
         }
 
         Set(style, "Backdrop", "none");
+        // Isolate card alpha from the default theme's explicit gradient ends.
+        // Both endpoints must follow the transparent outer/half-alpha card
+        // fixture so its exact composited pixel value remains meaningful.
         Set(style, "Background", "#EDCCA100");
+        Set(style, "BackgroundEnd", "inherit");
         Set(style, "CardBackground", "#FFF2D980");
+        Set(style, "CardBackgroundEnd", "inherit");
         Set(style, "Border", "#00000000");
         Set(style, "Text", "#00000000");
         Set(style, "MutedText", "#00000000");
@@ -406,7 +411,27 @@ internal static class GlassBackdropSmoke
                     }
                 if (!string.IsNullOrEmpty(captures))
                     material = CaptureAccentComparison(controller, foreground, pattern, panel, captures, initialFocus);
-                foreground.Location = new Point(foreground.Left + 24, foreground.Top + 12);
+                NativeRect previousBounds;
+                Check(GetWindowRect(material, out previousBounds), "could not read material bounds before batching");
+                Call(controller, "SuspendSynchronization");
+                try
+                {
+                    Call(controller, "SuspendSynchronization");
+                    try
+                    {
+                        foreground.Location = new Point(foreground.Left + 12, foreground.Top + 6);
+                        Call(controller, "Update", panel, 14d, "acrylic", Color.FromArgb(69, 229, 184, 116));
+                    }
+                    finally { Call(controller, "ResumeSynchronization"); }
+                    NativeRect pendingBounds;
+                    Check(GetWindowRect(material, out pendingBounds) && pendingBounds.Left == previousBounds.Left &&
+                        pendingBounds.Top == previousBounds.Top, "inner resume synchronized before the outer bitmap batch finished");
+                    foreground.Location = new Point(foreground.Left + 12, foreground.Top + 6);
+                    Call(controller, "Update", panel, 14d, "acrylic", Color.FromArgb(69, 229, 184, 116));
+                    Check(GetWindowRect(material, out pendingBounds) && pendingBounds.Left == previousBounds.Left &&
+                        pendingBounds.Top == previousBounds.Top, "pending geometry escaped the suspended material batch");
+                }
+                finally { Call(controller, "ResumeSynchronization"); }
                 Pump();
                 NativeRect rect;
                 Check(GetWindowRect(material, out rect) && rect.Left == foreground.Left + panel.Left &&
@@ -419,9 +444,15 @@ internal static class GlassBackdropSmoke
                     "material did not accept updated DPI geometry");
                 corner = new NativePoint { X = foreground.Left + resizedPanel.Left + 1, Y = foreground.Top + resizedPanel.Top + 1 };
                 CheckHitTarget(corner, pattern.Handle, "resized material intercepted input through the transparent rounded corner");
-                ShowWindow(foreground.Handle, 0);
-                Pump();
-                Check(!IsWindowVisible(material), "native foreground hide left a material ghost");
+                Call(controller, "SuspendSynchronization");
+                try
+                {
+                    ShowWindow(foreground.Handle, 0);
+                    Pump();
+                    Check(!IsWindowVisible(material), "native foreground hide left a material ghost during a bitmap batch");
+                }
+                finally { Call(controller, "ResumeSynchronization"); }
+                Check(!IsWindowVisible(material), "resuming a batch resurrected a hidden material");
                 ShowWindow(foreground.Handle, 4);
                 Pump();
                 Check(IsWindowVisible(material), "native foreground show did not restore material");

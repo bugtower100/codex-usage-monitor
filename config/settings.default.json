@@ -22,18 +22,29 @@
     "FontSize": 15,
     "ResetFontSize": 11,
     "FontFamily": "Microsoft JhengHei UI",
-    "Background": "#EDCCA160",
-    "CardBackground": "#FFF2D95C",
-    "Border": "#C1945A99",
-    "Text": "#3F2C22",
-    "MutedText": "#634733",
-    "Track": "#9B6A3638",
-    "Primary": "#A2542B",
-    "Secondary": "#646B32",
-    "Warning": "#916218",
-    "Danger": "#A04132",
-    "Backdrop": "acrylic",
-    "BackdropTint": "#E5B87445"
+    "Background": "#F5F2E8C0",
+    "CardBackground": "#FFFFFF42",
+    "Border": "#A58C5272",
+    "Text": "#283E31",
+    "MutedText": "#4C5C4F",
+    "Track": "#78876B26",
+    "Primary": "#52734B",
+    "Secondary": "#496640",
+    "Warning": "#8A3F12",
+    "Danger": "#9A3E38",
+    "Backdrop": "none",
+    "BackdropTint": "#E8EED630",
+    "BackgroundEnd": "#EAF0E3B8",
+    "CardBackgroundEnd": "#FFFDF328",
+    "TaskCardBackground": "#FFFDF35C",
+    "TaskRowBackground": "#58704A10",
+    "StatisticsBackground": "#FFFFFF48",
+    "TaskTokenText": "#294531",
+    "Divider": "#85936A36",
+    "SurfaceHighlight": "#FFFFFF80",
+    "HeadingFontFamily": "LXGW WenKai Lite Medium",
+    "HeadingFontWeight": 400,
+    "Ornament": "botanical"
   },
   "Layout": {
     "StackedCardWidth": 280,
@@ -46,8 +57,8 @@
     "ShowRemaining": true,
     "WeeklyWarningHours": 8,
     "CreditsWarningHours": 24,
-    "WeeklyColor": "#7D5119",
-    "CreditsColor": "#90392F"
+    "WeeklyColor": "#76380E",
+    "CreditsColor": "#64201E"
   },
   "Mascot": {
     "Enabled": false,
@@ -60,6 +71,6 @@
   "Tasks": {
     "Enabled": true,
     "NotifyOnCompletion": true,
-    "NotifyOnAttention": true
+    "NotifyOnAttention": false
   }
 }

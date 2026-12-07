@@ -4,7 +4,7 @@
 
 # Codex 用量监视器（Windows）
 
-> **定制分支**：秋日原生玻璃、当前任务下拉面板、本轮/会话 Token 统计与可选任务提醒；同时支持独立重置券行高、周额度 8 小时 / 重置券 24 小时的时间变色提醒、顶部图片，以及有限 CSS 主题变量导入/导出。使用方法和开发构建下载见[定制说明](docs/customization.zh-CN.md)。基于 [D1NOOO/codex-usage-monitor](https://github.com/D1NOOO/codex-usage-monitor) v0.3.3，保留原 MIT 许可。
+> **定制分支**：清透的新艺术默认主题、同窗任务展开区、当前任务与最近 5 条记录、周/月 Token 统计与完成提醒；同时支持独立重置券行高、周额度 8 小时 / 重置券 24 小时的时间变色提醒、顶部图片，以及有限 CSS 主题变量导入/导出。使用方法和开发构建下载见[定制说明](docs/customization.zh-CN.md)。基于 [D1NOOO/codex-usage-monitor](https://github.com/D1NOOO/codex-usage-monitor) v0.3.3，保留原 MIT 许可。
 
 **简体中文** · [繁體中文](README.zh-TW.md) · [English](README.md)
 

@@ -51,7 +51,6 @@ namespace CodexRateMonitorNative
         private decimal lastCardOpacity;
         private readonly CheckBox taskMonitorEnabled;
         private readonly CheckBox notifyOnCompletion;
-        private readonly CheckBox notifyOnAttention;
         private readonly NumericUpDown stackedCardWidth;
         private readonly NumericUpDown usageRowHeight;
         private readonly NumericUpDown creditsRowHeight;
@@ -361,7 +360,6 @@ namespace CodexRateMonitorNative
             cardOpacity = CreateNumber(0, 100, 1, 0);
             taskMonitorEnabled = CreateCheckBox(I18n.T("TaskMonitorEnabled"));
             notifyOnCompletion = CreateCheckBox(I18n.T("TaskNotifyCompletion"));
-            notifyOnAttention = CreateCheckBox(I18n.T("TaskNotifyAttention"));
             stackedCardWidth = CreateNumber(180, 640, 1, 0);
             usageRowHeight = CreateNumber(24, 100, 1, 0);
             creditsRowHeight = CreateNumber(22, 120, 1, 0);
@@ -731,16 +729,15 @@ namespace CodexRateMonitorNative
         {
             var group = CreateGroup(I18n.T("TaskSettingsTitle"));
             var table = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true,
-                AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 1, RowCount = 4,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 1, RowCount = 3,
                 Padding = new Padding(4, 4, 4, 2) };
             table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            for (int i = 0; i < 4; i++) table.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            for (int i = 0; i < 3; i++) table.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             table.Controls.Add(taskMonitorEnabled, 0, 0);
             table.Controls.Add(notifyOnCompletion, 0, 1);
-            table.Controls.Add(notifyOnAttention, 0, 2);
             table.Controls.Add(new Label { Text = I18n.T("TaskSettingsHint"), AutoSize = true,
                 Dock = DockStyle.Fill, ForeColor = Color.FromArgb(103, 112, 123),
-                Margin = new Padding(4, 8, 4, 4) }, 0, 3);
+                Margin = new Padding(4, 8, 4, 4) }, 0, 2);
             group.Controls.Add(table);
             return group;
         }
@@ -955,9 +952,9 @@ namespace CodexRateMonitorNative
             var import = CreateSecondaryButton(I18n.T("ImportThemeCss"));
             import.Click += delegate { ImportThemeCss(); };
             presets.Controls.Add(import);
-            var autumn = CreateSecondaryButton(I18n.T("AutumnPreset"));
-            autumn.Click += delegate { ApplyAutumnPreset(); };
-            presets.Controls.Add(autumn);
+            var defaultPreset = CreateSecondaryButton(I18n.T("DefaultPreset"));
+            defaultPreset.Click += delegate { ApplyDefaultPreset(); };
+            presets.Controls.Add(defaultPreset);
             var dark = CreateSecondaryButton(I18n.T("DarkPreset"));
             dark.Click += delegate { ApplyPreset(true); };
             presets.Controls.Add(dark);
@@ -1093,9 +1090,7 @@ namespace CodexRateMonitorNative
                 lastCardOpacity = cardOpacity.Value;
                 taskMonitorEnabled.Checked = working.Tasks.Enabled;
                 notifyOnCompletion.Checked = working.Tasks.NotifyOnCompletion;
-                notifyOnAttention.Checked = working.Tasks.NotifyOnAttention;
                 notifyOnCompletion.Enabled = working.Tasks.Enabled;
-                notifyOnAttention.Enabled = working.Tasks.Enabled;
                 stackedCardWidth.Value = ClampDecimal((decimal)working.Layout.StackedCardWidth, stackedCardWidth);
                 usageRowHeight.Value = ClampDecimal((decimal)working.Layout.UsageRowHeight, usageRowHeight);
                 creditsRowHeight.Value = ClampDecimal((decimal)working.Layout.CreditsRowHeight, creditsRowHeight);
@@ -1209,9 +1204,7 @@ namespace CodexRateMonitorNative
             }
             working.Tasks.Enabled = taskMonitorEnabled.Checked;
             working.Tasks.NotifyOnCompletion = notifyOnCompletion.Checked;
-            working.Tasks.NotifyOnAttention = notifyOnAttention.Checked;
             notifyOnCompletion.Enabled = working.Tasks.Enabled;
-            notifyOnAttention.Enabled = working.Tasks.Enabled;
             working.Layout.StackedCardWidth = (double)stackedCardWidth.Value;
             working.Layout.UsageRowHeight = (double)usageRowHeight.Value;
             working.Layout.CreditsRowHeight = (double)creditsRowHeight.Value;
@@ -1321,6 +1314,10 @@ namespace CodexRateMonitorNative
         {
             if (dark)
             {
+                working.Style.ResetSurfaceColors();
+                working.Style.HeadingFontFamily = "";
+                working.Style.HeadingFontWeight = 700;
+                working.Style.Ornament = "none";
                 working.Style.Backdrop = "none";
                 working.Style.Background = "#1E293B";
                 working.Style.CardBackground = "#273449";
@@ -1337,30 +1334,17 @@ namespace CodexRateMonitorNative
             }
             else
             {
-                ApplyAutumnPreset();
+                ApplyDefaultPreset();
                 return;
             }
             LoadControls();
         }
 
-        private void ApplyAutumnPreset()
+        private void ApplyDefaultPreset()
         {
-            working.Style.Backdrop = "acrylic";
-            working.Style.BackdropTint = "#E5B87445";
-            working.Style.Opacity = 1;
-            working.Style.CornerRadius = 14;
-            working.Style.Background = "#EDCCA160";
-            working.Style.CardBackground = "#FFF2D95C";
-            working.Style.Border = "#C1945A99";
-            working.Style.Text = "#3F2C22";
-            working.Style.MutedText = "#634733";
-            working.Style.Track = "#9B6A3638";
-            working.Style.Primary = "#A2542B";
-            working.Style.Secondary = "#646B32";
-            working.Style.Warning = "#916218";
-            working.Style.Danger = "#A04132";
-            working.Countdown.WeeklyColor = "#7D5119";
-            working.Countdown.CreditsColor = "#90392F";
+            working.Style.ApplyDefaultTheme();
+            working.Countdown.WeeklyColor = "#76380E";
+            working.Countdown.CreditsColor = "#64201E";
             working.Layout.StackedCardWidth = 280;
             working.Layout.UsageRowHeight = 36;
             working.Layout.CreditsRowHeight = 36;

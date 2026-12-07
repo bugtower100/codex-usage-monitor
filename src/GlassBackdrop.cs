@@ -36,6 +36,8 @@ namespace CodexRateMonitorNative
         private string mode = "none";
         private bool disposed;
         private bool synchronizing;
+        private int synchronizationDepth;
+        private bool synchronizationPending;
         private bool configured;
         private bool configurationDirty = true;
         private Size regionSize;
@@ -76,6 +78,26 @@ namespace CodexRateMonitorNative
         public bool RequiresOpaqueFallback { get { return mode == "acrylic" && !configured; } }
         public IntPtr BackdropHandle { get { return backdrop == null ? IntPtr.Zero : backdrop.Handle; } }
 
+        // Batch foreground geometry/style changes while its replacement bitmap
+        // is prepared. Native hide and teardown remain immediate during a batch.
+        public void SuspendSynchronization()
+        {
+            if (disposed) return;
+            synchronizationDepth++;
+            synchronizationPending = true;
+        }
+
+        public void ResumeSynchronization()
+        {
+            if (disposed || synchronizationDepth == 0) return;
+            synchronizationDepth--;
+            if (synchronizationDepth == 0 && synchronizationPending)
+            {
+                synchronizationPending = false;
+                Synchronize();
+            }
+        }
+
         public void Update(Rectangle panelBoundsPixels, double radiusPixels, string requestedMode, Color tintColor)
         {
             if (disposed) return;
@@ -94,7 +116,13 @@ namespace CodexRateMonitorNative
 
         public void Synchronize()
         {
-            if (disposed || synchronizing) return;
+            if (disposed) return;
+            if (synchronizationDepth > 0)
+            {
+                synchronizationPending = true;
+                return;
+            }
+            if (synchronizing) return;
             synchronizing = true;
             GlassBackdropStatus previous = status;
             bool previousConfigured = configured;
@@ -136,7 +164,7 @@ namespace CodexRateMonitorNative
                 }
                 if (backdrop == null)
                 {
-                    // A declined native material is not retried at the 20 Hz
+                    // A declined native material is not retried at the
                     // topmost-maintenance frequency. Settings/system changes
                     // retry immediately; otherwise allow one attempt per 30 s.
                     if (nativeAttempted && unchecked((uint)(Environment.TickCount - nativeAttemptedAt)) < 30000u)
@@ -170,7 +198,7 @@ namespace CodexRateMonitorNative
                 if (!GlassNative.ClientToScreen(foreground.Handle, ref point))
                     throw new Win32Exception(Marshal.GetLastWin32Error());
                 var target = new Rectangle(point.X, point.Y, panelBounds.Width, panelBounds.Height);
-                // Topmost maintenance can notify us 20 times per second. Keep
+                // Repeated topmost maintenance can notify us here. Keep
                 // the companion directly below the foreground without issuing
                 // redundant SetWindowPos/WM_WINDOWPOSCHANGED paint traffic.
                 if (placedBounds != target || !GlassNative.IsWindowVisible(backdrop.Handle) ||
@@ -295,6 +323,8 @@ namespace CodexRateMonitorNative
         {
             if (disposed) return;
             disposed = true;
+            synchronizationDepth = 0;
+            synchronizationPending = false;
             foreground.HandleCreated -= OnHandleCreated;
             foreground.HandleDestroyed -= OnHandleDestroyed;
             foreground.LocationChanged -= OnGeometryChanged;

@@ -190,11 +190,412 @@ internal static class TaskActivityRegression
         { Check(!missing.ScanNow(Now).IsAvailable && missing.GetSnapshot().Tasks.Count == 0, "Missing data source must stay an empty, unavailable snapshot"); }
     }
 
+    private static string RecordAt(string kind, object payload, DateTimeOffset at)
+    { return Json.Serialize(D("timestamp", at.ToString("O"), "type", kind, "payload", payload)); }
+    private static string EventAt(string kind, DateTimeOffset at, params object[] pairs)
+    { var payload = D(pairs); payload["type"] = kind; return RecordAt("event_msg", payload, at); }
+    private static string TokensAt(DateTimeOffset at, long total)
+    { return EventAt("token_count", at, "info", D("total_token_usage", Usage(total, total, 0, 0, 0))); }
+
+    private static void TurnsAndCompletedAliases()
+    {
+        var parser = new TaskLogParser("vscode", true);
+        Feed(parser, Record("session_meta", D("id", "vscode-session", "source", "vscode"), -1));
+        for (int i = 0; i < 8; i++)
+        {
+            Feed(parser, Event("task_started", i * 5, "turn_id", "turn-" + i));
+            Feed(parser, Event("user_message", i * 5 + 1, "message", "Task " + i));
+            Feed(parser, Tokens(i * 5 + 2, (i + 1) * 100, (i + 1) * 80, 0, (i + 1) * 20, 0));
+            Feed(parser, Event("turn_completed", i * 5 + 3, "turn_id", "turn-" + i));
+        }
+        List<TaskActivity> turns = parser.GetTurns().ToList();
+        Check(turns.Count == 6 && turns.Select(t => t.Key).Distinct().Count() == 6,
+            "Parser must retain distinct bounded turn rows, not a single mutable session row");
+        Check(turns.All(t => t.TurnTokens.TotalTokens == 100 && t.State == TaskActivityState.Completed),
+            "VS Code turn_completed records or per-turn deltas were lost");
+        Check(turns.First().Title == "Task 2" && turns.Last().Title == "Task 7" && turns.All(t => t.Source == "vscode"),
+            "Turn titles and VS Code source must remain attached to their own rows");
+        string key = parser.Activity.Key;
+        Feed(parser, Event("task_started", 50, "turn_id", "turn-7"));
+        Check(parser.Activity.Key == key && parser.Activity.State == TaskActivityState.Completed && parser.Activity.TurnTokens.TotalTokens == 100,
+            "A replayed start reopened a completed turn or changed its stable key");
+        Feed(parser, Event("task_started", 51, "turn_id", "turn-8"));
+        Check(parser.Activity.Title.Length == 0 && parser.Activity.TurnTokens == null,
+            "A new turn inherited the preceding task title or tokens");
+        Feed(parser, Event("user_message", 52, "message", "Task eight"));
+        Feed(parser, Event("task_complete", 53, "turn_id", "turn-8"));
+        Feed(parser, Event("user_message", 54, "message", "Queued task nine"));
+        Check(parser.Activity.Title == "Task eight", "A queued next prompt relabeled the completed task");
+        Feed(parser, Event("task_started", 55, "turn_id", "turn-9"));
+        Feed(parser, Event("user_message", 56, "message", "Queued task nine"));
+        Feed(parser, Event("user_message", 57, "message", "yes proceed"));
+        Check(parser.Activity.Title == "Queued task nine", "A prompt before task_started was lost, or an answer replaced the task title");
+        var reset = new TaskLogParser("component-reset", true);
+        Feed(reset, Event("task_started", 0, "turn_id", "reset"));
+        Feed(reset, Tokens(1, 100, 80, 0, 20, 0));
+        Feed(reset, Tokens(2, 120, 50, 0, 70, 0));
+        Feed(reset, Tokens(3, 200, 100, 0, 100, 0));
+        Check(reset.Activity.TurnTokens == null && reset.Activity.TokenHistoryIncomplete,
+            "A component counter rollback must permanently invalidate this turn's baseline");
+        var anonymous = new TaskLogParser("anonymous", true);
+        Feed(anonymous, Event("task_started", 0)); string anonymousKey = anonymous.Activity.Key;
+        Feed(anonymous, Event("task_started", 0));
+        Check(anonymous.Activity.Key == anonymousKey && anonymous.Activity.StartedAtUtc == Now,
+            "Timestamp-identified starts must be stable and idempotent");
+    }
+
+    private static void DrawerAndLiveCompletionBatch()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "codex-monitor-drawer-test-" + Guid.NewGuid().ToString("N"));
+        string sessions = Path.Combine(root, "sessions"); Directory.CreateDirectory(sessions);
+        string path = Path.Combine(sessions, "vscode.jsonl");
+        File.WriteAllText(path, Record("session_meta", D("id", "vscode", "source", "vscode"), -10) + "\n"
+            + Event("task_started", 0, "turn_id", "one") + "\n" + Event("user_message", 0, "message", "First task") + "\n"
+            + Tokens(1, 100, 80, 0, 20, 0) + "\n", Utf8);
+        try
+        {
+            using (var monitor = new TaskActivityMonitor(root, Now.AddSeconds(-1), TimeZoneInfo.Utc))
+            {
+                TaskActivitySnapshot first = monitor.ScanNow(Now.AddSeconds(1));
+                Check(first.Current != null && first.Current.TurnId == "one" && first.Recent.Count == 0 && first.Changes.Count == 0,
+                    "The drawer must expose one real current turn without replaying startup history");
+                Append(path, Event("task_complete", 2, "turn_id", "one") + "\n"
+                    + Event("task_started", 3, "turn_id", "two") + "\n"
+                    + Event("user_message", 4, "message", "Second task") + "\n"
+                    + Tokens(5, 130, 100, 0, 30, 0) + "\n"
+                    + Event("turn_completed", 6, "turn_id", "two") + "\n"
+                    + Event("turn_completed", 7, "turn_id", "two") + "\n");
+                TaskActivitySnapshot done = monitor.ScanNow(Now.AddSeconds(8));
+                Check(done.Changes.Count == 2 && done.Changes.Select(c => c.Task.Key).Distinct().Count() == 2,
+                    "Two explicit completions between scans must each notify once");
+                Check(done.Current == null && done.Recent.Count == 2 && done.Recent[0].Title == "Second task"
+                    && done.Recent[0].TurnTokens.TotalTokens == 30 && done.Recent[1].TurnTokens.TotalTokens == 100,
+                    "Recent rows must preserve individual turn titles and tokens");
+                Check(done.WeekTokens == 130 && done.MonthTokens == 130 && done.MaxTaskTokens == 100 && !done.StatisticsPartial,
+                    "Statistics must count unique turns without adding session snapshots repeatedly");
+                Append(path, Event("task_started", 9, "turn_id", "three") + "\n" + Tokens(10, 130, 100, 0, 30, 0) + "\n");
+                TaskActivitySnapshot running = monitor.ScanNow(Now.AddSeconds(11));
+                Check(running.Current != null && running.Current.TurnId == "three" && running.Current.TurnTokens.TotalTokens == 0,
+                    "A recorded zero-token turn must remain distinguishable from unknown tokens");
+                Check(running.Recent.Count == 2 && running.WeekTokens == 130 && running.Changes.Count == 0,
+                    "An unchanged cumulative snapshot was added twice or startup was treated as completion");
+                TaskActivitySnapshot copy = monitor.GetSnapshot(); copy.Current.Title = "consumer edit"; copy.Recent.Clear();
+                Check(monitor.GetSnapshot().Current.Title != "consumer edit" && monitor.GetSnapshot().Recent.Count == 2,
+                    "Current and recent rows must be isolated from snapshot consumers");
+                string delayed = Event("turn_completed", 12, "turn_id", "three");
+                Append(path, delayed.Substring(0, delayed.Length / 2));
+                Check(monitor.ScanNow(Now.AddSeconds(14)).Changes.Count == 0,
+                    "A half-written completion record must not emit a notification");
+                Check(monitor.ScanNow(Now.AddSeconds(20)).Changes.Count == 0,
+                    "Repeated scans must not complete an unfinished JSON line");
+                Append(path, delayed.Substring(delayed.Length / 2) + "\n");
+                TaskActivitySnapshot late = monitor.ScanNow(Now.AddSeconds(21));
+                Check(late.Changes.Count == 1 && late.Changes[0].Task.TurnId == "three",
+                    "A delayed but real completion must survive intervening empty scans");
+                Append(path, Event("task_started", 22, "turn_id", "four") + "\n");
+                monitor.ScanNow(Now.AddSeconds(23));
+                TaskActivitySnapshot stale = monitor.ScanNow(Now.AddMinutes(6));
+                Check(stale.Current == null && stale.Recent.Any(t => t.TurnId == "four" && t.State == TaskActivityState.Stale)
+                    && stale.Changes.Count == 0, "Silent old turns must leave Current without a fabricated completion");
+            }
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    private static void HistoricalCoverageAndCalendar()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "codex-monitor-history-test-" + Guid.NewGuid().ToString("N"));
+        string sessions = Path.Combine(root, "sessions"); Directory.CreateDirectory(sessions);
+        try
+        {
+            for (int i = 0; i < 60; i++)
+            {
+                string body = Record("session_meta", D("id", "history-" + i), -400 + i * 5) + "\n"
+                    + Event("task_started", -399 + i * 5, "turn_id", "only") + "\n"
+                    + Tokens(-398 + i * 5, 100, 80, 0, 20, 0) + "\n"
+                    + Event("task_complete", -397 + i * 5, "turn_id", "only") + "\n";
+                File.WriteAllText(Path.Combine(sessions, i + ".jsonl"), body, Utf8);
+            }
+            File.Copy(Path.Combine(sessions, "0.jsonl"), Path.Combine(sessions, "duplicate.jsonl"));
+            using (var monitor = new TaskActivityMonitor(root, Now, TimeZoneInfo.Utc))
+            {
+                TaskActivitySnapshot result = monitor.ScanNow(Now);
+                Check(result.Recent.Count == 5 && result.Current == null, "The drawer must cap recent tasks independently of history coverage");
+                Check(result.WeekTokens == 6000 && result.MonthTokens == 6000 && result.MaxTaskTokens == 100,
+                    "History beyond the 48 live files was omitted, or duplicate rollouts were counted twice");
+                Check(!result.StatisticsLoading && !result.StatisticsPartial && result.Changes.Count == 0,
+                    "A complete small history scan was marked incomplete or emitted old notifications");
+            }
+        }
+        finally { Directory.Delete(root, true); }
+
+        root = Path.Combine(Path.GetTempPath(), "codex-monitor-calendar-test-" + Guid.NewGuid().ToString("N"));
+        sessions = Path.Combine(root, "sessions"); Directory.CreateDirectory(sessions);
+        TimeZoneInfo zone = TimeZoneInfo.CreateCustomTimeZone("test-plus-eight", TimeSpan.FromHours(8), "test", "test");
+        DateTimeOffset boundary = new DateTimeOffset(2030, 4, 1, 0, 0, 0, TimeSpan.FromHours(8));
+        File.WriteAllText(Path.Combine(sessions, "calendar.jsonl"),
+            RecordAt("session_meta", D("id", "calendar"), boundary.AddMinutes(-3)) + "\n"
+            + EventAt("task_started", boundary.AddMinutes(-2), "turn_id", "overnight") + "\n"
+            + TokensAt(boundary.AddMinutes(-1), 100) + "\n"
+            + TokensAt(boundary.AddMinutes(1), 130) + "\n"
+            + TokensAt(boundary.AddMinutes(1), 130) + "\n"
+            + EventAt("turn_completed", boundary.AddSeconds(90), "turn_id", "overnight") + "\n", Utf8);
+        try
+        {
+            using (var monitor = new TaskActivityMonitor(root, boundary.AddHours(1), zone))
+            {
+                TaskActivitySnapshot result = monitor.ScanNow(boundary.AddMinutes(2));
+                Check(result.WeekStartLocal == new DateTime(2030, 4, 1) && result.MonthStartLocal == new DateTime(2030, 4, 1),
+                    "Calendar boundaries must use local Monday and the local first of month");
+                Check(result.WeekTokens == 30 && result.MonthTokens == 30 && result.MaxTaskTokens == 130,
+                    "A task crossing local week/month boundaries must split event deltas without splitting its turn maximum");
+            }
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    private static string InputCall(string id, int second, string question)
+    {
+        return Record("response_item", D("type", "function_call", "name", "functions.request_user_input", "call_id", id,
+            "arguments", Json.Serialize(D("questions", new object[] { D("id", "choice", "header", "Choose", "question", question) }))), second);
+    }
+
+    private static string CallOutput(string id, int second)
+    { return Record("response_item", D("type", "function_call_output", "call_id", id, "output", "answered"), second); }
+
+    private static void PendingAttentionLifecycle()
+    {
+        var parser = new TaskLogParser("attention", true);
+        Feed(parser, Record("session_meta", D("id", "attention", "source", "vscode"), -10));
+        Feed(parser, Record("turn_context", D("collaboration_mode", D("mode", "default")), -5));
+        Feed(parser, Event("task_started", 0, "turn_id", "turn"));
+        Feed(parser, InputCall("first", 1, "Which option?\nKeep the change?"));
+        Check(parser.Activity.State == TaskActivityState.Running && parser.Activity.AttentionKind == "input"
+            && parser.Activity.AttentionBlocking == false && parser.Activity.AttentionDetail == "Which option? Keep the change?",
+            "A recorded Default-mode question must remain actionable without claiming the task stopped");
+        Feed(parser, Event("request_user_input", 2, "call_id", "second", "turn_id", "turn", "isBlocking", true,
+            "questions", new object[] { D("question", "Approve the second choice?") }));
+        Check(parser.Activity.State == TaskActivityState.WaitingForInput && parser.Activity.AttentionBlocking == true
+            && parser.Activity.AttentionDetail == "Approve the second choice?", "Parallel blocking question was not retained");
+        Feed(parser, CallOutput("unrelated", 3));
+        Feed(parser, Event("user_message", 4, "message", "An unrelated message"));
+        Feed(parser, Event("agent_reasoning", 5, "text", "Still thinking"));
+        Feed(parser, Tokens(6, 50, 40, 0, 10, 0));
+        Check(parser.Activity.State == TaskActivityState.WaitingForInput && parser.Activity.AttentionBlocking == true,
+            "Unrelated messages, reasoning, usage or tool results cleared an unresolved request");
+        Feed(parser, CallOutput("second", 7));
+        Check(parser.Activity.State == TaskActivityState.Running && parser.Activity.AttentionKind == "input"
+            && parser.Activity.AttentionBlocking == false && parser.Activity.AttentionDetail.StartsWith("Which option?"),
+            "Resolving one parallel request erased another or kept a nonblocking request paused");
+        Feed(parser, Event("request_user_input", 2, "call_id", "second", "turn_id", "turn", "isBlocking", true));
+        Check(parser.Activity.AttentionBlocking == false, "A replayed answered request reopened its blocking state");
+        Feed(parser, CallOutput("first", 8));
+        Feed(parser, InputCall("first", 1, "Replayed question"));
+        Check(parser.Activity.AttentionKind == "" && parser.Activity.State == TaskActivityState.Running,
+            "Completed input requests remained visible or replayed into attention");
+
+        Feed(parser, Event("exec_approval_request", 9, "call_id", "command", "turn_id", "old-turn", "reason", "Old request"));
+        Check(parser.Activity.AttentionKind == "", "An old turn's explicit approval changed the current turn");
+        Feed(parser, Event("exec_approval_request", 10, "call_id", "command", "turn_id", "turn", "reason", "Run the requested command"));
+        Check(parser.Activity.AttentionKind == "command-approval" && parser.Activity.AttentionDetail == "Run the requested command",
+            "An explicit command approval lost its semantic kind or short reason");
+        Feed(parser, Event("apply_patch_approval_request", 11, "call_id", "patch", "turn_id", "turn", "reason", "Write the selected file"));
+        Check(parser.Activity.AttentionKind == "file-approval", "Explicit file approval was not distinguished from command approval");
+        Feed(parser, Record("response_item", D("type", "custom_tool_call_output", "call_id", "patch", "output", "done"), 12));
+        Check(parser.Activity.AttentionKind == "command-approval", "A patch result erased a separate command approval");
+        Feed(parser, Event("exec_command_begin", 13, "call_id", "command", "turn_id", "turn"));
+        Check(parser.Activity.AttentionKind == "" && parser.Activity.State == TaskActivityState.Running,
+            "A matched execution-begin event failed to retire its completed approval");
+        Feed(parser, Record("response_item", D("type", "function_call", "name", "functions.exec_command", "call_id", "shell",
+            "arguments", "{\"sandbox_permissions\":\"require_escalated\"}"), 14));
+        Check(parser.Activity.AttentionKind == "", "Shell arguments were guessed to be a live human approval");
+        Feed(parser, Record("response_item", D("type", "function_call", "name", "permissions.request_permissions", "call_id", "permission",
+            "arguments", "{\"reason\":\"Access the selected folder\"}"), 15));
+        Check(parser.Activity.AttentionKind == "permissions" && !parser.Activity.AttentionBlocking.HasValue,
+            "A durable permission request was omitted or invented a definite blocking state");
+        Feed(parser, CallOutput("permission", 16));
+        Check(parser.Activity.AttentionKind == "", "Matching permission response did not clear its request");
+
+        Feed(parser, Event("request_user_input", 17, "call_id", "async", "turn_id", "turn", "isBlocking", false));
+        Feed(parser, Record("turn_context", D("collaboration_mode", D("mode", "plan")), 18));
+        Feed(parser, InputCall("async", 19, "Same request in a raw record"));
+        Check(parser.Activity.State == TaskActivityState.Running && parser.Activity.AttentionBlocking == false,
+            "An inferred mode overrode the same request's explicit nonblocking flag");
+        Feed(parser, Event("turn_completed", 20, "turn_id", "turn"));
+        Feed(parser, InputCall("late", 21, "Late replay"));
+        Check(parser.Activity.State == TaskActivityState.Completed && parser.Activity.AttentionKind == "",
+            "Completion did not clear attention or late records reopened a terminal turn");
+        Feed(parser, Event("task_started", 22, "turn_id", "new-turn"));
+        Feed(parser, InputCall("async", 23, "New turn can reuse a call identity"));
+        Check(parser.Activity.AttentionKind == "input" && parser.Activity.AttentionBlocking == true,
+            "A new turn inherited resolved request IDs or lost recorded Plan-mode blocking");
+        parser.MarkHistoryGap();
+        Check(parser.Activity.AttentionKind == "" && !parser.Activity.AttentionBlocking.HasValue,
+            "A history gap retained pending request details as current truth");
+
+        parser = new TaskLogParser("bounded-attention", true);
+        Feed(parser, Event("task_started", 0, "turn_id", "bounded"));
+        for (int i = 0; i < 17; i++) Feed(parser, InputCall("pending-" + i, i + 1, "Question " + i));
+        for (int i = 0; i < 16; i++) Feed(parser, CallOutput("pending-" + i, i + 30));
+        Check(parser.Activity.AttentionKind == "unknown" && parser.Activity.State == TaskActivityState.Running
+            && parser.Activity.AttentionBlocking == false,
+            "Request-cap overflow fabricated a definite remaining approval or silently reported complete certainty");
+        Feed(parser, Event("turn_completed", 50, "turn_id", "bounded"));
+        Check(parser.Activity.AttentionKind == "", "Turn completion did not clear bounded request uncertainty");
+        Feed(parser, Event("task_started", 51, "turn_id", "retired"));
+        for (int i = 0; i < 66; i++)
+        {
+            Feed(parser, InputCall("retired-" + i, 100 + i * 2, "A short question"));
+            Feed(parser, CallOutput("retired-" + i, 101 + i * 2));
+        }
+        Feed(parser, InputCall("retired-0", 100, "Old replay"));
+        Check(parser.Activity.AttentionKind == "", "Retired answered request replay escaped the bounded dedupe watermark");
+    }
+
+    private static void AttentionSelectionAndAging()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "codex-monitor-attention-test-" + Guid.NewGuid().ToString("N"));
+        string sessions = Path.Combine(root, "sessions"); Directory.CreateDirectory(sessions);
+        string waiting = Path.Combine(sessions, "waiting.jsonl");
+        File.WriteAllText(waiting, Record("session_meta", D("id", "waiting", "source", "vscode"), -30) + "\n"
+            + Record("turn_context", D("collaboration_mode", D("mode", "default")), -25) + "\n"
+            + Event("task_started", -20, "turn_id", "question-turn") + "\n" + InputCall("question", -19, "Your choice?") + "\n", Utf8);
+        File.WriteAllText(Path.Combine(sessions, "running.jsonl"), Record("session_meta", D("id", "running"), -10) + "\n"
+            + Event("task_started", -1, "turn_id", "running-turn") + "\n", Utf8);
+        try
+        {
+            using (var monitor = new TaskActivityMonitor(root, Now, TimeZoneInfo.Utc))
+            {
+                TaskActivitySnapshot first = monitor.ScanNow(Now);
+                Check(first.Current != null && first.Current.Id == "waiting" && first.Current.AttentionBlocking == false,
+                    "A newer unrelated running turn hid an explicit outstanding question");
+                TaskActivitySnapshot later = monitor.ScanNow(Now.AddMinutes(6));
+                Check(later.Current != null && later.Current.Id == "waiting" && later.Current.State == TaskActivityState.Running
+                    && later.Current.AttentionKind == "input", "An actual unresolved nonblocking request disappeared after an idle heuristic");
+                Append(waiting, CallOutput("question", 361) + "\n");
+                TaskActivitySnapshot answered = monitor.ScanNow(Now.AddSeconds(362));
+                Check(answered.Current != null && answered.Current.AttentionKind == "" && answered.Current.Id == "waiting",
+                    "An answered request failed to resume its ordinary running display");
+                TaskActivitySnapshot copy = answered.Clone(); copy.LiveStatusConnected = true; copy.LiveStatusIncomplete = true;
+                Check(!answered.LiveStatusConnected && !answered.LiveStatusIncomplete,
+                    "Snapshot status flags were not isolated by cloning");
+            }
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    private static void WriteKnownTurn(string path, string id, string title, string project, int finish, long total)
+    {
+        string body = Record("session_meta", D("id", id, "cwd", project), finish - 4) + "\n"
+            + Event("task_started", finish - 3, "turn_id", "only") + "\n";
+        if (title != null) body += Event("user_message", finish - 2, "message", title) + "\n";
+        body += Tokens(finish - 1, total, total, 0, 0, 0) + "\n"
+            + Event("task_complete", finish, "turn_id", "only") + "\n";
+        File.WriteAllText(path, body, Utf8);
+    }
+
+    private static void MaximumConversationMetadata()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "codex-monitor-maximum-test-" + Guid.NewGuid().ToString("N"));
+        string sessions = Path.Combine(root, "sessions"); Directory.CreateDirectory(sessions);
+        try
+        {
+            for (int i = 0; i < 8; i++)
+                WriteKnownTurn(Path.Combine(sessions, i + ".jsonl"), "history-" + i,
+                    i == 0 ? "Largest archived conversation" : "Recent conversation " + i,
+                    "C:\\work\\Project " + i, -200 + i * 5, i == 0 ? 500 : 100);
+            using (var monitor = new TaskActivityMonitor(root, Now, TimeZoneInfo.Utc))
+            {
+                TaskActivitySnapshot result = monitor.ScanNow(Now);
+                Check(result.Recent.Count == 5 && !result.Recent.Any(t => t.Id == "history-0"),
+                    "The maximum-title fixture must keep the largest turn outside the five recent rows");
+                Check(result.MaxTaskTokens == 500 && result.MaxTaskTitle == "Largest archived conversation",
+                    "Maximum usage and its conversation title must come from the same indexed turn");
+                Check(result.Recent[0].ProjectName == "Project 7" && result.Recent[0].Title == "Recent conversation 7",
+                    "Recorded project metadata must remain separate from the conversation title");
+
+                // Deliberately discover zeta before alpha: equal counts and
+                // timestamps must use identity, not file/dictionary order.
+                WriteKnownTurn(Path.Combine(sessions, "zeta.jsonl"), "zeta", "Equal total zeta", "", -10, 500);
+                WriteKnownTurn(Path.Combine(sessions, "alpha.jsonl"), "alpha", "Equal total alpha", "", -10, 500);
+                result = monitor.ScanNow(Now.AddSeconds(30));
+                Check(result.MaxTaskTokens == 500 && result.MaxTaskTitle == "Equal total alpha",
+                    "Maximum ties must select the latest turn, then an ordinal stable identity");
+                Check(result.Recent.All(t => t.Id != "alpha" || t.ProjectName.Length == 0),
+                    "Missing project metadata must not be guessed from conversation text");
+                TaskActivitySnapshot unchanged = monitor.ScanNow(Now.AddSeconds(33));
+                Check(unchanged.MaxTaskTitle == result.MaxTaskTitle && unchanged.MaxTaskTokens == result.MaxTaskTokens,
+                    "Unchanged scans must not rotate the maximum conversation among equal totals");
+                TaskActivitySnapshot clone = monitor.GetSnapshot(); clone.MaxTaskTitle = "consumer edit";
+                Check(monitor.GetSnapshot().MaxTaskTitle == "Equal total alpha",
+                    "A consumer edit must not change the stored maximum conversation title");
+
+                WriteKnownTurn(Path.Combine(sessions, "untitled.jsonl"), "untitled", null,
+                    "C:\\work\\NoNameProject", -1, 1000);
+                result = monitor.ScanNow(Now.AddSeconds(60));
+                Check(result.MaxTaskTokens == 1000 && result.MaxTaskTitle == "",
+                    "A real unnamed maximum turn must stay distinguishable from no maximum turn");
+                Check(result.Recent[0].ProjectName == "NoNameProject" && result.Recent[0].Title == "",
+                    "Project names must not be duplicated as synthesized conversation titles");
+            }
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    private static void BoundedHistoryAndUnknowns()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "codex-monitor-bounded-test-" + Guid.NewGuid().ToString("N"));
+        string sessions = Path.Combine(root, "sessions"); Directory.CreateDirectory(sessions);
+        string path = Path.Combine(sessions, "large.jsonl");
+        File.WriteAllText(path, Record("session_meta", D("id", "large-index"), -10) + "\n"
+            + Event("task_started", 0, "turn_id", "large-turn") + "\n"
+            + new String('x', 5 * 1024 * 1024) + "\n" + Tokens(2, 200, 160, 0, 40, 0) + "\n"
+            + Event("turn_completed", 3, "turn_id", "large-turn") + "\n", Utf8);
+        try
+        {
+            using (var monitor = new TaskActivityMonitor(root, Now.AddSeconds(10), TimeZoneInfo.Utc))
+            {
+                TaskActivitySnapshot first = monitor.ScanNow(Now.AddSeconds(10));
+                Check(first.StatisticsLoading && first.StatisticsPartial && first.WeekTokens == null,
+                    "A bounded first scan must expose partial history, not a complete zero or tail-only total");
+                TaskActivitySnapshot second = monitor.ScanNow(Now.AddSeconds(13));
+                Check(!second.StatisticsLoading && second.StatisticsPartial && second.WeekTokens == 200 && second.MaxTaskTokens == 200,
+                    "Incremental history must advance through large files while keeping skipped-record coverage partial");
+                Check(second.Changes.Count == 0 && second.Recent.Count == 1 && second.Recent[0].TurnTokens.TotalTokens == 200,
+                    "Historical backfill must enrich recent tokens without replaying completion notifications");
+            }
+        }
+        finally { Directory.Delete(root, true); }
+        root = Path.Combine(Path.GetTempPath(), "codex-monitor-unknown-test-" + Guid.NewGuid().ToString("N"));
+        sessions = Path.Combine(root, "sessions"); Directory.CreateDirectory(sessions);
+        try
+        {
+            using (var empty = new TaskActivityMonitor(root, Now, TimeZoneInfo.Utc))
+            {
+                TaskActivitySnapshot result = empty.ScanNow(Now);
+                Check(!result.StatisticsPartial && result.WeekTokens == 0 && result.MonthTokens == 0 && result.MaxTaskTokens == 0
+                    && result.MaxTaskTitle == null,
+                    "A fully scanned empty local history may report actual zero");
+            }
+            File.WriteAllText(Path.Combine(sessions, "unknown.jsonl"), Event("task_started", 0, "turn_id", "no-usage") + "\n", Utf8);
+            using (var unknown = new TaskActivityMonitor(root, Now, TimeZoneInfo.Utc))
+            {
+                TaskActivitySnapshot result = unknown.ScanNow(Now);
+                Check(result.Current != null && result.Current.TurnTokens == null && result.StatisticsPartial
+                    && result.WeekTokens == null && result.MonthTokens == null && result.MaxTaskTokens == null && result.MaxTaskTitle == null,
+                    "Missing token events must remain unknown in the current row and all statistics");
+            }
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
     public static int Main()
     {
         try
         {
             ParserAndAccounting(); WaitingAndPlans(); FileTailingAndNotifications();
+            TurnsAndCompletedAliases(); DrawerAndLiveCompletionBatch(); HistoricalCoverageAndCalendar();
+            MaximumConversationMetadata(); BoundedHistoryAndUnknowns(); PendingAttentionLifecycle(); AttentionSelectionAndAging();
             Console.WriteLine("PASS: " + checks.ToString(CultureInfo.InvariantCulture) + " task activity checks.");
             return 0;
         }
@@ -213,7 +614,7 @@ if ([string]::IsNullOrWhiteSpace($CompilerPath)) {
 if (-not $CompilerPath) { throw '.NET Framework compiler was not found.' }
 $compilerArgs = @('/nologo', '/target:exe', '/optimize+', "/out:$testExe", '/reference:System.dll',
     '/reference:System.Core.dll', '/reference:System.Web.Extensions.dll',
-    (Join-Path $repoRoot 'src\TaskActivityMonitor.cs'), $testSource)
+    (Join-Path $repoRoot 'src\TaskActivityMonitor.cs'), (Join-Path $repoRoot 'src\LiveTaskStatus.cs'), $testSource)
 if ($RuntimePath) { & $RuntimePath $CompilerPath '-sdk:4.8' @compilerArgs }
 else { & $CompilerPath @compilerArgs }
 if ($LASTEXITCODE -ne 0) { throw "Task activity regression compilation failed: $LASTEXITCODE" }
