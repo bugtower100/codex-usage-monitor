@@ -36,6 +36,14 @@ internal static class TaskDrawerRegression
     [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr window);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr window, out NativeRect bounds);
+    [DllImport("user32.dll")] private static extern bool GetClientRect(IntPtr window, out NativeRect bounds);
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeRect
+    {
+        public int Left, Top, Right, Bottom;
+        public override string ToString() { return Rectangle.FromLTRB(Left, Top, Right, Bottom).ToString(); }
+    }
     [DllImport("user32.dll", EntryPoint = "GetWindowLongW")] private static extern int GetWindowLong(IntPtr window, int index);
 
     private static object New(string name) { return Activator.CreateInstance(assembly.GetType("CodexRateMonitorNative." + name, true), true); }
@@ -315,8 +323,15 @@ internal static class TaskDrawerRegression
                     Check((bool)Get(overlay, "TaskDrawerExpanded"), "drawer did not expand");
                     Rectangle drawer = (Rectangle)Get(overlay, "TaskDrawerBounds");
                     int dpi = (int)Get(overlay, "OverlayDpi");
-                    Check(drawer.Top >= Footer(settings, dpi, false).Bottom && overlay.ClientRectangle.Contains(drawer),
-                        "drawer overlaps the fixed footer or escapes its window");
+                    Rectangle fixedFooter = Footer(settings, dpi, false);
+                    NativeRect nativeWindow, nativeClient;
+                    bool hasNativeWindow = GetWindowRect(handle, out nativeWindow);
+                    bool hasNativeClient = GetClientRect(handle, out nativeClient);
+                    Check(drawer.Top >= fixedFooter.Bottom && overlay.ClientRectangle.Contains(drawer),
+                        "drawer overlaps the fixed footer or escapes its window: drawer=" + drawer +
+                        " footer=" + fixedFooter + " client=" + overlay.ClientRectangle + " bounds=" + overlay.Bounds +
+                        " nativeWindow=" + (hasNativeWindow ? nativeWindow.ToString() : "unavailable") +
+                        " nativeClient=" + (hasNativeClient ? nativeClient.ToString() : "unavailable") + " dpi=" + dpi);
                     Check(overlay.Handle == handle && IsWindowVisible(handle), "expansion replaced or hid the main HWND");
                     Check(overlay.Width == collapsedSize.Width && overlay.Height > collapsedSize.Height,
                         "expansion did not extend the same window downward");

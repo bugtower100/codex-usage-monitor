@@ -407,9 +407,15 @@ internal static class UsagePanelsRegression
             Call(overlay, "SetSnapshot", Snapshot(3, true));
             Call(overlay, "AttachTo", target.Handle);
             Rect initial; GetWindowRect(overlay.Handle, out initial);
+            Rectangle initialManaged = overlay.Bounds;
             Call(overlay, "SetSnapshot", Snapshot(2, true));
             Rect collapsed; GetWindowRect(overlay.Handle, out collapsed);
-            Check(initial.Right == collapsed.Right && initial.Bottom == collapsed.Bottom, "Collapsing panels moved the bottom-right attachment anchor");
+            Check(initial.Right == collapsed.Right && initial.Bottom == collapsed.Bottom,
+                "Collapsing panels moved the bottom-right attachment anchor; initial native=" +
+                Rectangle.FromLTRB(initial.Left, initial.Top, initial.Right, initial.Bottom) +
+                " managed=" + initialManaged + "; collapsed native=" +
+                Rectangle.FromLTRB(collapsed.Left, collapsed.Top, collapsed.Right, collapsed.Bottom) +
+                " managed=" + overlay.Bounds + " client=" + overlay.ClientRectangle);
             Check(collapsed.Bottom - collapsed.Top < initial.Bottom - initial.Top, "Stacked Pro layout did not reduce height");
             Set(settings, "UsagePanels", "all"); Call(overlay, "ApplySettings", settings);
             Rect restored; GetWindowRect(overlay.Handle, out restored);

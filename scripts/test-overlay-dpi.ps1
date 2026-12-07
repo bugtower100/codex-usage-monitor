@@ -349,7 +349,13 @@ internal static class OverlayDpiSmoke
                     SendDpi(overlay, nextDpi);
                     Size pixels = nextDpi == dpi ? expected : new Size(1193, 68);
                     Rect native;
-                    Check(overlay.Size == pixels, mode + " overlay is capped by the host's tracking limit: " + overlay.Size + " vs " + pixels);
+                    Rect diagnosticNative;
+                    bool hasNative = GetWindowRect(handle, out diagnosticNative);
+                    Check(overlay.Size == pixels, mode + " overlay is capped by the host's tracking limit: " +
+                        overlay.Size + " vs " + pixels + "; managed=" + overlay.Bounds +
+                        " client=" + overlay.ClientRectangle + " native=" + (hasNative ?
+                        Rectangle.FromLTRB(diagnosticNative.Left, diagnosticNative.Top,
+                            diagnosticNative.Right, diagnosticNative.Bottom).ToString() : "unavailable"));
                     Check(GetWindowRect(handle, out native) && native.Right - native.Left == pixels.Width &&
                         native.Bottom - native.Top == pixels.Height, "native and managed oversized bounds differ");
                     Set(preview, "Settings", settings); Set(preview, "TargetDpi", nextDpi);

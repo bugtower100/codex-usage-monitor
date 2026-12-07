@@ -1842,6 +1842,10 @@ namespace CodexRateMonitorNative
                     {
                         LayeredWindowSurface.PresentAt(Handle, bitmap, settings.Style.Opacity, location);
                         pendingSurfaceLocation = null;
+                        // UpdateLayeredWindow commits native geometry without
+                        // the usual WinForms SetBounds path. Read it back so
+                        // hit testing, attachment and DPI use the same bounds.
+                        UpdateBounds();
                         surfacePresentations++;
                     }
                 }
