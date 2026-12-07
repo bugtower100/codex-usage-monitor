@@ -84,8 +84,7 @@ namespace CodexRateMonitorNative
                 graphics.SmoothingMode = SmoothingMode.AntiAlias;
                 graphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
                 Color text = ColorTools.Parse(settings.Style.Text);
-                Color muted = ColorTools.Parse(settings.Style.MutedText);
-                using (var divider = new Pen(Color.FromArgb(65, muted), 1))
+                using (var divider = new Pen(StyleSettings.ResolveColor(settings.Style.Divider, settings.Style.Border), 1))
                     graphics.DrawLine(divider, bounds.Left + 8, bounds.Top + 1,
                         bounds.Right - 8, bounds.Top + 1);
                 float fontSize = (float)Math.Max(10, Math.Min(13, settings.Style.ResetFontSize));
@@ -122,7 +121,7 @@ namespace CodexRateMonitorNative
                     float hideX = bounds.Right - 17;
                     graphics.DrawLine(pen, hideX - 4, cy, hideX + 4, cy);
                 }
-                using (var separator = new Pen(Color.FromArgb(65, muted), 1))
+                using (var separator = new Pen(StyleSettings.ResolveColor(settings.Style.Divider, settings.Style.Border), 1))
                     graphics.DrawLine(separator, bounds.Right - 32, bounds.Top + 7,
                         bounds.Right - 32, bounds.Bottom - 5);
             }

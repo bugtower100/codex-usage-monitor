@@ -354,6 +354,64 @@ internal static class TaskActivityRegression
         finally { Directory.Delete(root, true); }
     }
 
+    private static void WriteKnownTurn(string path, string id, string title, string project, int finish, long total)
+    {
+        string body = Record("session_meta", D("id", id, "cwd", project), finish - 4) + "\n"
+            + Event("task_started", finish - 3, "turn_id", "only") + "\n";
+        if (title != null) body += Event("user_message", finish - 2, "message", title) + "\n";
+        body += Tokens(finish - 1, total, total, 0, 0, 0) + "\n"
+            + Event("task_complete", finish, "turn_id", "only") + "\n";
+        File.WriteAllText(path, body, Utf8);
+    }
+
+    private static void MaximumConversationMetadata()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "codex-monitor-maximum-test-" + Guid.NewGuid().ToString("N"));
+        string sessions = Path.Combine(root, "sessions"); Directory.CreateDirectory(sessions);
+        try
+        {
+            for (int i = 0; i < 8; i++)
+                WriteKnownTurn(Path.Combine(sessions, i + ".jsonl"), "history-" + i,
+                    i == 0 ? "Largest archived conversation" : "Recent conversation " + i,
+                    "C:\\work\\Project " + i, -200 + i * 5, i == 0 ? 500 : 100);
+            using (var monitor = new TaskActivityMonitor(root, Now, TimeZoneInfo.Utc))
+            {
+                TaskActivitySnapshot result = monitor.ScanNow(Now);
+                Check(result.Recent.Count == 5 && !result.Recent.Any(t => t.Id == "history-0"),
+                    "The maximum-title fixture must keep the largest turn outside the five recent rows");
+                Check(result.MaxTaskTokens == 500 && result.MaxTaskTitle == "Largest archived conversation",
+                    "Maximum usage and its conversation title must come from the same indexed turn");
+                Check(result.Recent[0].ProjectName == "Project 7" && result.Recent[0].Title == "Recent conversation 7",
+                    "Recorded project metadata must remain separate from the conversation title");
+
+                // Deliberately discover zeta before alpha: equal counts and
+                // timestamps must use identity, not file/dictionary order.
+                WriteKnownTurn(Path.Combine(sessions, "zeta.jsonl"), "zeta", "Equal total zeta", "", -10, 500);
+                WriteKnownTurn(Path.Combine(sessions, "alpha.jsonl"), "alpha", "Equal total alpha", "", -10, 500);
+                result = monitor.ScanNow(Now.AddSeconds(30));
+                Check(result.MaxTaskTokens == 500 && result.MaxTaskTitle == "Equal total alpha",
+                    "Maximum ties must select the latest turn, then an ordinal stable identity");
+                Check(result.Recent.All(t => t.Id != "alpha" || t.ProjectName.Length == 0),
+                    "Missing project metadata must not be guessed from conversation text");
+                TaskActivitySnapshot unchanged = monitor.ScanNow(Now.AddSeconds(33));
+                Check(unchanged.MaxTaskTitle == result.MaxTaskTitle && unchanged.MaxTaskTokens == result.MaxTaskTokens,
+                    "Unchanged scans must not rotate the maximum conversation among equal totals");
+                TaskActivitySnapshot clone = monitor.GetSnapshot(); clone.MaxTaskTitle = "consumer edit";
+                Check(monitor.GetSnapshot().MaxTaskTitle == "Equal total alpha",
+                    "A consumer edit must not change the stored maximum conversation title");
+
+                WriteKnownTurn(Path.Combine(sessions, "untitled.jsonl"), "untitled", null,
+                    "C:\\work\\NoNameProject", -1, 1000);
+                result = monitor.ScanNow(Now.AddSeconds(60));
+                Check(result.MaxTaskTokens == 1000 && result.MaxTaskTitle == "",
+                    "A real unnamed maximum turn must stay distinguishable from no maximum turn");
+                Check(result.Recent[0].ProjectName == "NoNameProject" && result.Recent[0].Title == "",
+                    "Project names must not be duplicated as synthesized conversation titles");
+            }
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
     private static void BoundedHistoryAndUnknowns()
     {
         string root = Path.Combine(Path.GetTempPath(), "codex-monitor-bounded-test-" + Guid.NewGuid().ToString("N"));
@@ -385,7 +443,8 @@ internal static class TaskActivityRegression
             using (var empty = new TaskActivityMonitor(root, Now, TimeZoneInfo.Utc))
             {
                 TaskActivitySnapshot result = empty.ScanNow(Now);
-                Check(!result.StatisticsPartial && result.WeekTokens == 0 && result.MonthTokens == 0 && result.MaxTaskTokens == 0,
+                Check(!result.StatisticsPartial && result.WeekTokens == 0 && result.MonthTokens == 0 && result.MaxTaskTokens == 0
+                    && result.MaxTaskTitle == null,
                     "A fully scanned empty local history may report actual zero");
             }
             File.WriteAllText(Path.Combine(sessions, "unknown.jsonl"), Event("task_started", 0, "turn_id", "no-usage") + "\n", Utf8);
@@ -393,7 +452,7 @@ internal static class TaskActivityRegression
             {
                 TaskActivitySnapshot result = unknown.ScanNow(Now);
                 Check(result.Current != null && result.Current.TurnTokens == null && result.StatisticsPartial
-                    && result.WeekTokens == null && result.MonthTokens == null && result.MaxTaskTokens == null,
+                    && result.WeekTokens == null && result.MonthTokens == null && result.MaxTaskTokens == null && result.MaxTaskTitle == null,
                     "Missing token events must remain unknown in the current row and all statistics");
             }
         }
@@ -405,7 +464,8 @@ internal static class TaskActivityRegression
         try
         {
             ParserAndAccounting(); WaitingAndPlans(); FileTailingAndNotifications();
-            TurnsAndCompletedAliases(); DrawerAndLiveCompletionBatch(); HistoricalCoverageAndCalendar(); BoundedHistoryAndUnknowns();
+            TurnsAndCompletedAliases(); DrawerAndLiveCompletionBatch(); HistoricalCoverageAndCalendar();
+            MaximumConversationMetadata(); BoundedHistoryAndUnknowns();
             Console.WriteLine("PASS: " + checks.ToString(CultureInfo.InvariantCulture) + " task activity checks.");
             return 0;
         }

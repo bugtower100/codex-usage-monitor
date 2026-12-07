@@ -1,5 +1,13 @@
 /* Import this file from Appearance > Import CSS theme. Supported :root variables only. */
 :root {
+  --background-end: inherit;
+  --card-background-end: inherit;
+  --task-card-background: inherit;
+  --task-row-background: inherit;
+  --statistics-background: inherit;
+  --task-token-text: inherit;
+  --divider: inherit;
+  --surface-highlight: inherit;
   --background: #1E293B;
   --card-background: #273449;
   --border: #64748B;

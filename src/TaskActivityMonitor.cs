@@ -122,6 +122,8 @@ namespace CodexRateMonitorNative
         public long? WeekTokens { get; set; }
         public long? MonthTokens { get; set; }
         public long? MaxTaskTokens { get; set; }
+        // Null means no known maximum turn; an empty title is a real unnamed turn.
+        public string MaxTaskTitle { get; set; }
         public DateTime WeekStartLocal { get; set; }
         public DateTime MonthStartLocal { get; set; }
         public bool StatisticsPartial { get; set; }
@@ -713,7 +715,6 @@ namespace CodexRateMonitorNative
         private static TaskActivity Prepare(TaskActivity source, DateTimeOffset now)
         {
             TaskActivity task = source.Clone();
-            if (task.Title.Length == 0) task.Title = task.ProjectName.Length > 0 ? task.ProjectName : "Codex";
             if (task.State == TaskActivityState.Running && now - task.LastActivityUtc > TimeSpan.FromMinutes(5))
                 task.State = TaskActivityState.Stale;
             return task;
@@ -836,11 +837,30 @@ namespace CodexRateMonitorNative
             next.WeekTokens = SumPeriod(next, next.WeekStartLocal, today);
             next.MonthTokens = SumPeriod(next, next.MonthStartLocal, today);
             long? maximum = null;
-            foreach (TaskActivity task in indexedTurns.Values)
-                if (task.TurnTokens != null && task.TurnTokens.TotalTokens.HasValue
-                    && (!maximum.HasValue || task.TurnTokens.TotalTokens.Value > maximum.Value))
-                    maximum = task.TurnTokens.TotalTokens.Value;
+            TaskActivity maximumTask = null;
+            string maximumKey = null;
+            foreach (var pair in indexedTurns)
+            {
+                TaskActivity task = pair.Value;
+                if (task.TurnTokens == null || !task.TurnTokens.TotalTokens.HasValue) continue;
+                long total = task.TurnTokens.TotalTokens.Value;
+                if (total < 0 || (maximum.HasValue && total < maximum.Value)) continue;
+                if (maximum.HasValue && total == maximum.Value)
+                {
+                    DateTimeOffset candidateAt = task.FinishedAtUtc ?? task.StartedAtUtc ?? task.LastActivityUtc;
+                    DateTimeOffset selectedAt = maximumTask.FinishedAtUtc ?? maximumTask.StartedAtUtc ?? maximumTask.LastActivityUtc;
+                    // Equal totals select the most recent turn, then a stable key.
+                    // Dictionary enumeration and file discovery order must not
+                    // make the displayed conversation name change every scan.
+                    if (candidateAt < selectedAt || (candidateAt == selectedAt &&
+                        String.CompareOrdinal(pair.Key, maximumKey) >= 0)) continue;
+                }
+                maximum = total; maximumTask = task; maximumKey = pair.Key;
+            }
             next.MaxTaskTokens = maximum ?? (next.StatisticsPartial ? null : (long?)0);
+            // Only retain the short display title. Do not clone accounting or
+            // retain another task history solely to label this statistic.
+            next.MaxTaskTitle = maximumTask == null ? null : maximumTask.Title ?? "";
         }
 
         private long? SumPeriod(TaskActivitySnapshot next, DateTime start, DateTime today)

@@ -18,12 +18,16 @@ namespace CodexRateMonitorNative
         private bool userHidden;
         private bool hideButtonPressed;
         private bool hideButtonHover;
+        private bool taskStatisticsExpanded;
+        private bool taskStatisticsPressed;
         private long surfacePresentations;
         private Point? pendingSurfaceLocation;
 
         public bool TaskDrawerExpanded { get { return taskPanelExpanded; } }
+        public bool TaskStatisticsExpanded { get { return taskStatisticsExpanded; } }
         public bool UserHidden { get { return userHidden; } }
         public Rectangle TaskDrawerBounds { get { return GetTaskDrawerPixelBounds(); } }
+        public Rectangle TaskStatisticsBounds { get { return GetTaskStatisticsPixelBounds(); } }
         public event Action UserVisibilityChanged;
 
         private bool IsDesktopPresentation
@@ -69,13 +73,14 @@ namespace CodexRateMonitorNative
         {
             if (view == null) return "loading";
             var key = new StringBuilder();
-            foreach (string value in new[] { view.CurrentTitle, view.CurrentStatus, view.CurrentTokens,
-                view.WeekTokens, view.MonthTokens, view.MaxTokens, view.StatisticsNote })
+            foreach (string value in new[] { view.CurrentProject, view.CurrentTitle, view.CurrentStatus, view.CurrentTokens,
+                view.WeekTokens, view.MonthTokens, view.MaxTokens, view.MaxTaskTitle, view.StatisticsNote })
                 AppendDrawerKey(key, value);
             if (view.Recent != null)
                 for (int index = 0; index < Math.Min(5, view.Recent.Count); index++)
                 {
                     TaskDrawerRow row = view.Recent[index];
+                    AppendDrawerKey(key, row == null ? null : row.Project);
                     AppendDrawerKey(key, row == null ? null : row.Title);
                     AppendDrawerKey(key, row == null ? null : row.Tokens);
                 }
@@ -91,6 +96,19 @@ namespace CodexRateMonitorNative
         public void ToggleTaskDrawer()
         {
             SetTaskDrawerExpanded(!taskPanelExpanded);
+        }
+
+        public void ToggleTaskStatistics()
+        {
+            if (IsDisposed || !taskPanelExpanded) return;
+            taskStatisticsExpanded = !taskStatisticsExpanded;
+            taskStatisticsPressed = false;
+            CloseUsageHint();
+            UpdateOverlaySize();
+            ClampTaskDrawerScroll();
+            // Commit the larger/smaller surface atomically, just like the main
+            // drawer. Refreshes and outer folding never reset this choice.
+            RefreshSurface();
         }
 
         public void ShowTaskDrawer()
@@ -115,8 +133,9 @@ namespace CodexRateMonitorNative
             taskPanelExpanded = expanded;
             expandedSurfaceSettings = null;
             taskDrawerScroll = 0;
-            taskTogglePressed = hideButtonPressed = dragging = false;
+            taskTogglePressed = hideButtonPressed = taskStatisticsPressed = dragging = false;
             Capture = false;
+            CloseUsageHint();
             UpdateStyles();
             UpdateOverlaySize();
             if (!expanded)
@@ -137,7 +156,7 @@ namespace CodexRateMonitorNative
         {
             if (IsDisposed || userHidden) return;
             userHidden = true;
-            taskTogglePressed = hideButtonPressed = dragging = false;
+            taskTogglePressed = hideButtonPressed = taskStatisticsPressed = dragging = false;
             Capture = false;
             Hide();
             Action changed = UserVisibilityChanged;
@@ -172,7 +191,7 @@ namespace CodexRateMonitorNative
         {
             if (!taskPanelExpanded) return 0;
             float scale = OverlayRenderer.GetScale(SurfaceSettings, overlayDpi);
-            int desired = (int)Math.Ceiling(TaskDrawerRenderer.GetLogicalHeight(taskDrawerView) * scale);
+            int desired = (int)Math.Ceiling(TaskDrawerRenderer.GetLogicalHeight(taskDrawerView, taskStatisticsExpanded) * scale);
             Rectangle work = Screen.FromRectangle(new Rectangle(pendingSurfaceLocation ?? Location, baseSize)).WorkingArea;
             // Keep a useful viewport when the user deliberately makes the base
             // strip larger than the display; ordinary layouts fit the work area.
@@ -201,11 +220,25 @@ namespace CodexRateMonitorNative
             return panel;
         }
 
+        private Rectangle GetTaskStatisticsPixelBounds()
+        {
+            Rectangle drawer = GetTaskDrawerPixelBounds();
+            if (drawer.IsEmpty) return Rectangle.Empty;
+            float scale = OverlayRenderer.GetScale(SurfaceSettings, overlayDpi);
+            RectangleF logical = TaskDrawerRenderer.GetStatisticsToggleBounds(taskDrawerView,
+                new RectangleF(drawer.X / scale, drawer.Y / scale,
+                    drawer.Width / scale, drawer.Height / scale), taskDrawerScroll);
+            if (logical.IsEmpty) return Rectangle.Empty;
+            return Rectangle.Intersect(drawer, Rectangle.FromLTRB(
+                (int)Math.Floor(logical.Left * scale), (int)Math.Floor(logical.Top * scale),
+                (int)Math.Ceiling(logical.Right * scale), (int)Math.Ceiling(logical.Bottom * scale)));
+        }
+
         private void ClampTaskDrawerScroll()
         {
             if (!taskPanelExpanded) { taskDrawerScroll = 0; return; }
             float scale = OverlayRenderer.GetScale(SurfaceSettings, overlayDpi);
-            float maximum = Math.Max(0, TaskDrawerRenderer.GetLogicalHeight(taskDrawerView) -
+            float maximum = Math.Max(0, TaskDrawerRenderer.GetLogicalHeight(taskDrawerView, taskStatisticsExpanded) -
                 GetTaskDrawerPixelBounds().Height / scale);
             taskDrawerScroll = Math.Max(0, Math.Min(taskDrawerScroll, maximum));
         }
@@ -242,7 +275,7 @@ namespace CodexRateMonitorNative
                         float scale = OverlayRenderer.GetScale(SurfaceSettings, overlayDpi);
                         TaskDrawerRenderer.Paint(graphics, SurfaceSettings, taskDrawerView,
                             new RectangleF(drawer.X / scale, drawer.Y / scale,
-                                drawer.Width / scale, drawer.Height / scale), scale, taskDrawerScroll);
+                                drawer.Width / scale, drawer.Height / scale), scale, taskDrawerScroll, taskStatisticsExpanded);
                     }
                 }
                 return bitmap;
@@ -254,6 +287,7 @@ namespace CodexRateMonitorNative
         {
             base.OnMouseWheel(e);
             if (!GetTaskDrawerPixelBounds().Contains(e.Location)) return;
+            CloseUsageHint();
             float previous = taskDrawerScroll;
             taskDrawerScroll -= e.Delta / 120f * 36f;
             ClampTaskDrawerScroll();

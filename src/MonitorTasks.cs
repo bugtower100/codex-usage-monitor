@@ -133,6 +133,7 @@ namespace CodexRateMonitorNative
             var view = new TaskDrawerView
             {
                 CurrentTitle = I18n.Translate(enabled ? "TaskDrawerIdle" : "TasksDisabled", language),
+                CurrentProject = "", MaxTaskTitle = "",
                 CurrentStatus = "", CurrentTokens = "—", WeekTokens = "—", MonthTokens = "—", MaxTokens = "—",
                 StatisticsNote = I18n.Translate(enabled ? "TaskDrawerStatisticsLocal" : "TasksDisabled", language)
             };
@@ -152,6 +153,7 @@ namespace CodexRateMonitorNative
                 if (current != null)
                 {
                     view.CurrentTitle = Title(current, language);
+                    view.CurrentProject = SingleLine(current.ProjectName, 100);
                     view.CurrentStatus = I18n.Translate(current.State == TaskActivityState.Running
                         ? "TaskStateRunning" : "TaskStateWaitingForInput", language);
                     view.CurrentTokens = Tokens(current.TurnTokens == null ? null : current.TurnTokens.TotalTokens);
@@ -159,6 +161,11 @@ namespace CodexRateMonitorNative
                 view.WeekTokens = Tokens(snapshot.WeekTokens);
                 view.MonthTokens = Tokens(snapshot.MonthTokens);
                 view.MaxTokens = Tokens(snapshot.MaxTaskTokens);
+                if (snapshot.MaxTaskTokens.HasValue && snapshot.MaxTaskTokens.Value >= 0 && snapshot.MaxTaskTitle != null)
+                {
+                    view.MaxTaskTitle = SingleLine(snapshot.MaxTaskTitle, 240);
+                    if (view.MaxTaskTitle.Length == 0) view.MaxTaskTitle = I18n.Translate("TaskUntitled", language);
+                }
                 string note = snapshot.StatusCode == "error" ? "TaskReadFailed" :
                     !snapshot.IsAvailable ? "TaskMissingDirectory" :
                     snapshot.StatisticsLoading ? "TaskDrawerStatisticsLoading" :
@@ -175,7 +182,7 @@ namespace CodexRateMonitorNative
                         if (key.Length > 0 && !keys.Add(key)) continue;
                         recent.Add(task);
                         view.Recent.Add(new TaskDrawerRow {
-                            Title = Title(task, language),
+                            Project = SingleLine(task.ProjectName, 100), Title = Title(task, language),
                             Tokens = Tokens(task.TurnTokens == null ? null : task.TurnTokens.TotalTokens) });
                         if (recent.Count == 5) break;
                     }
@@ -183,11 +190,12 @@ namespace CodexRateMonitorNative
             var content = new StringBuilder();
             Append(content, I18n.ResolveLanguage(language));
             Append(content, Key(current));
-            foreach (string value in new string[] { view.CurrentTitle, view.CurrentStatus, view.CurrentTokens,
-                view.WeekTokens, view.MonthTokens, view.MaxTokens, view.StatisticsNote }) Append(content, value);
+            foreach (string value in new string[] { view.CurrentTitle, view.CurrentProject, view.CurrentStatus, view.CurrentTokens,
+                view.WeekTokens, view.MonthTokens, view.MaxTokens, view.MaxTaskTitle, view.StatisticsNote }) Append(content, value);
             for (int i = 0; i < recent.Count; i++)
             {
                 Append(content, Key(recent[i]));
+                Append(content, view.Recent[i].Project);
                 Append(content, view.Recent[i].Title);
                 Append(content, view.Recent[i].Tokens);
             }
@@ -201,7 +209,6 @@ namespace CodexRateMonitorNative
         internal static string Title(TaskActivity task, string language)
         {
             string title = task == null ? "" : SingleLine(task.Title, 240);
-            if (title.Length == 0 && task != null) title = SingleLine(task.ProjectName, 240);
             return title.Length > 0 ? title : I18n.Translate("TaskUntitled", language);
         }
 

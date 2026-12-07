@@ -1314,6 +1314,7 @@ namespace CodexRateMonitorNative
         {
             if (dark)
             {
+                working.Style.ResetSurfaceColors();
                 working.Style.Backdrop = "none";
                 working.Style.Background = "#1E293B";
                 working.Style.CardBackground = "#273449";
@@ -1338,22 +1339,30 @@ namespace CodexRateMonitorNative
 
         private void ApplyAutumnPreset()
         {
-            working.Style.Backdrop = "acrylic";
-            working.Style.BackdropTint = "#E5B87445";
+            working.Style.Backdrop = "none";
+            working.Style.BackdropTint = "#F5D89A30";
             working.Style.Opacity = 1;
-            working.Style.CornerRadius = 14;
-            working.Style.Background = "#EDCCA160";
-            working.Style.CardBackground = "#FFF2D95C";
-            working.Style.Border = "#C1945A99";
-            working.Style.Text = "#3F2C22";
-            working.Style.MutedText = "#634733";
-            working.Style.Track = "#9B6A3638";
-            working.Style.Primary = "#A2542B";
-            working.Style.Secondary = "#646B32";
-            working.Style.Warning = "#916218";
-            working.Style.Danger = "#A04132";
-            working.Countdown.WeeklyColor = "#7D5119";
-            working.Countdown.CreditsColor = "#90392F";
+            working.Style.CornerRadius = 12;
+            working.Style.Background = "#F7E6C9B0";
+            working.Style.CardBackground = "#FFF1D870";
+            working.Style.Border = "#C7A06470";
+            working.Style.Text = "#30291F";
+            working.Style.MutedText = "#3C3327";
+            working.Style.Track = "#9A794329";
+            working.Style.Primary = "#7A5833";
+            working.Style.Secondary = "#65704A";
+            working.Style.Warning = "#8B410B";
+            working.Style.Danger = "#A13E34";
+            working.Style.BackgroundEnd = "#F4E0BFB0";
+            working.Style.CardBackgroundEnd = "#FFF1D848";
+            working.Style.TaskCardBackground = "#FFF1D866";
+            working.Style.TaskRowBackground = "#9A79431A";
+            working.Style.StatisticsBackground = "#FFF1D858";
+            working.Style.TaskTokenText = "#30291F";
+            working.Style.Divider = "#9A794340";
+            working.Style.SurfaceHighlight = "#FFFDF36B";
+            working.Countdown.WeeklyColor = "#76380E";
+            working.Countdown.CreditsColor = "#64201E";
             working.Layout.StackedCardWidth = 280;
             working.Layout.UsageRowHeight = 36;
             working.Layout.CreditsRowHeight = 36;

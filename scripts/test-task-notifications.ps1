@@ -80,9 +80,11 @@ internal static class TaskNotificationRegression
     {
         object snapshot = Snapshot();
         object current = Task("current", "Running", "Current task", "vscode");
+        Set(current, "ProjectName", "Current project");
         Set(current, "Tokens", Usage(999999)); // Session totals may never stand in for this turn.
         Set(snapshot, "Current", current);
         object firstRecent = Task("recent-0", "Completed", "Recent task 0", "cli");
+        Set(firstRecent, "ProjectName", "Recent project");
         Set(firstRecent, "Tokens", Usage(888888));
         Add(snapshot, "Recent", current); Add(snapshot, "Recent", firstRecent); Add(snapshot, "Recent", firstRecent);
         for (int i = 1; i < 7; i++)
@@ -93,21 +95,41 @@ internal static class TaskNotificationRegression
         string first;
         object view = View(snapshot, true, "zh-CN", out first);
         Check((string)Get(view, "CurrentTokens") == "—", "session total was substituted for an unknown current turn");
+        Check((string)Get(view, "CurrentProject") == "Current project" && (string)Get(view, "CurrentTitle") == "Current task",
+            "current project metadata was omitted or substituted for the conversation title");
+        Check((string)Get(view, "MaxTaskTitle") == "", "an unknown maximum fabricated a conversation title");
         Check((string)Get(view, "WeekTokens") == "—" && (string)Get(view, "MonthTokens") == "—" &&
             (string)Get(view, "MaxTokens") == "—", "unknown statistics were displayed as zero");
         IList recent = (IList)Get(view, "Recent");
         Check(recent.Count == 5 && (string)Get(recent[0], "Title") == "Recent task 0", "recent rows duplicated the current turn or exceeded five");
         Check((string)Get(recent[0], "Tokens") == "—", "session total was substituted for an unknown recent turn");
+        Check((string)Get(recent[0], "Project") == "Recent project" && (string)Get(recent[1], "Project") == "",
+            "recent project metadata was lost or inferred from a title");
         Set(snapshot, "ScannedAtUtc", At.AddSeconds(3));
         Set(current, "LastActivityUtc", At.AddSeconds(3)); Set(current, "TokenUpdatedAtUtc", (DateTimeOffset?)At.AddSeconds(3));
         string unchanged; View(snapshot, true, "zh-CN", out unchanged);
         Check(first == unchanged, "scanner timestamps changed the displayed-content fingerprint");
+        Set(current, "ProjectName", "Renamed current project");
+        string projectChanged; View(snapshot, true, "zh-CN", out projectChanged);
+        Check(projectChanged != unchanged, "current project changes did not update the display fingerprint");
+        Set(current, "ProjectName", "Current project");
+        Set(firstRecent, "ProjectName", "Renamed recent project");
+        View(snapshot, true, "zh-CN", out projectChanged);
+        Check(projectChanged != unchanged, "recent project changes did not update the display fingerprint");
+        Set(firstRecent, "ProjectName", "Recent project");
         Set(current, "TurnTokens", Usage(123456)); Set(snapshot, "WeekTokens", (long?)7654321);
         Set(snapshot, "MonthTokens", (long?)987654321); Set(snapshot, "MaxTaskTokens", (long?)123456789);
+        Set(snapshot, "MaxTaskTitle", "Largest archived conversation");
         string changed; view = View(snapshot, true, "zh-CN", out changed);
         Check(changed != first && (string)Get(view, "CurrentTokens") == "123,456", "real token changes did not update exact grouped counts");
         Check((string)Get(view, "WeekTokens") == "7,654,321" && (string)Get(view, "MonthTokens") == "987,654,321" &&
             (string)Get(view, "MaxTokens") == "123,456,789", "drawer statistics were truncated or recomputed from the recent rows");
+        Check((string)Get(view, "MaxTaskTitle") == "Largest archived conversation",
+            "maximum conversation outside the recent rows was omitted");
+        Set(snapshot, "MaxTaskTitle", "Renamed maximum conversation");
+        string maximumRenamed; View(snapshot, true, "zh-CN", out maximumRenamed);
+        Check(maximumRenamed != changed, "maximum-title changes with unchanged totals did not update the fingerprint");
+        Set(snapshot, "MaxTaskTitle", "Largest archived conversation");
         Set(current, "TurnId", "next-current");
         string newTurn; View(snapshot, true, "zh-CN", out newTurn);
         Check(newTurn != changed, "different turns with identical text/tokens shared a fingerprint");
@@ -127,10 +149,18 @@ internal static class TaskNotificationRegression
         Set(snapshot, "StatisticsLoading", true);
         view = View(snapshot, true, "zh-CN", out idle);
         Check(((string)Get(view, "StatisticsNote")).Contains("正在统计"), "history loading state was hidden");
+        object unnamed = Task("unnamed", "Running", "", "vscode"); Set(unnamed, "ProjectName", "Named project");
+        Set(snapshot, "Current", unnamed); Set(snapshot, "MaxTaskTitle", "");
+        view = View(snapshot, true, "en", out idle);
+        Check((string)Get(view, "CurrentTitle") == "Untitled task" && (string)Get(view, "CurrentProject") == "Named project"
+            && (string)Get(view, "MaxTaskTitle") == "Untitled task", "missing conversation titles duplicated a project or lost localization");
+        Set(snapshot, "MaxTaskTitle", null); Set(snapshot, "MaxTaskTokens", (long?)0);
+        view = View(snapshot, true, "en", out idle);
+        Check((string)Get(view, "MaxTaskTitle") == "", "empty history fabricated an unnamed maximum conversation");
         string disabled; view = View(snapshot, false, "zh-CN", out disabled);
         Check((string)Get(view, "CurrentTitle") == "任务监控未启用" && ((IList)Get(view, "Recent")).Count == 0,
             "disabled monitoring retained task content");
-        Console.WriteLine("PASS compact drawer mapping: real current turn, five recent turns, exact totals, unknown values and stable display fingerprints.");
+        Console.WriteLine("PASS compact drawer mapping: separate project/conversation titles, five recent turns, exact totals, maximum conversation, unknown values and stable display fingerprints.");
     }
 
     private static void CompletionEvents()

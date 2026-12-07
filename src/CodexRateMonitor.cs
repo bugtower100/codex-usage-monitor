@@ -154,14 +154,11 @@ namespace CodexRateMonitorNative
             timer.Tick += OnTimerTick;
             timer.Start();
 
-            // Dedicated high-frequency timer that only re-asserts the desktop
-            // overlay's topmost slot. SetWindowPos(TOPMOST, NOMOVE|NOSIZE|
-            // NOACTIVATE) is a no-redraw, no-activate z-order tweak costing
-            // microseconds, so running it at 50ms (20 Hz) keeps the overlay
-            // above the shell taskbar with imperceptible recovery latency and
-            // negligible CPU. It self-no-ops outside desktop mode.
+            // Check the desktop overlay's topmost position without repainting.
+            // Repair only a displaced window and yield to its hover hints;
+            // repeatedly raising it over a tooltip causes visible flicker.
             topmostTimer = new System.Windows.Forms.Timer();
-            topmostTimer.Interval = 50;
+            topmostTimer.Interval = 250;
             topmostTimer.Tick += delegate
             {
                 overlay.ReassertTopmost();
@@ -1228,7 +1225,9 @@ namespace CodexRateMonitorNative
 
     internal sealed partial class OverlayForm : Form
     {
-        private readonly ToolTip usageHint = new ToolTip { ShowAlways = true, AutoPopDelay = 10000 };
+        private readonly ToolTip usageHint = new ToolTip {
+            ShowAlways = true, AutoPopDelay = 10000, InitialDelay = 650,
+            ReshowDelay = 400, UseAnimation = false, UseFading = false, Active = false };
         private MonitorSettings settings;
         private RateSnapshot snapshot;
         private ResetCreditsInfo resetCredits;
@@ -1250,25 +1249,78 @@ namespace CodexRateMonitorNative
         private bool taskTogglePressed;
         private bool taskToggleHover;
         private string quotaHint;
+        private string registeredUsageHint;
+        private UsageHintRegion usageHintRegion;
+        private bool quotaHintFrozen;
+
+        private enum UsageHintRegion { None, Quota, Tasks, Hide }
 
         public int OverlayDpi { get { return overlayDpi; } }
 
         public void SetUsageHint(string text)
         {
+            text = text ?? "";
+            if (String.Equals(quotaHint, text, StringComparison.Ordinal)) return;
             quotaHint = text;
             UpdateUsageHint();
         }
 
         private void UpdateUsageHint()
         {
-            usageHint.SetToolTip(this, hideButtonHover ? I18n.T("OverlayHideHint") : taskToggleHover
-                ? I18n.T(taskPanelExpanded ? "TasksCollapseHint" : "TasksExpandHint") : quotaHint);
+            if (IsDisposed || (usageHintRegion == UsageHintRegion.Quota && quotaHintFrozen)) return;
+            string text = usageHintRegion == UsageHintRegion.Hide ? I18n.T("OverlayHideHint") :
+                usageHintRegion == UsageHintRegion.Tasks ? I18n.T(taskPanelExpanded ? "TasksCollapseHint" : "TasksExpandHint") : quotaHint;
+            text = text ?? "";
+            if (String.Equals(registeredUsageHint, text, StringComparison.Ordinal)) return;
+            registeredUsageHint = text;
+            usageHint.SetToolTip(this, text);
+        }
+
+        private UsageHintRegion GetUsageHintRegion(Point point)
+        {
+            if (!IsDesktopPresentation || userHidden || dragging || taskTogglePressed ||
+                hideButtonPressed || taskStatisticsPressed) return UsageHintRegion.None;
+            if (TaskToggleRenderer.HideButtonPixelBounds(SurfaceSettings, snapshot, resetCredits, overlayDpi).Contains(point))
+                return UsageHintRegion.Hide;
+            if (TaskToggleRenderer.PixelBounds(SurfaceSettings, snapshot, resetCredits, overlayDpi).Contains(point))
+                return UsageHintRegion.Tasks;
+            if (GetTaskDrawerPixelBounds().Contains(point)) return UsageHintRegion.None;
+            Rectangle panel = OverlayRenderer.GetPanelPixelBounds(SurfaceSettings, snapshot, resetCredits, overlayDpi);
+            return panel.Contains(point) ? UsageHintRegion.Quota : UsageHintRegion.None;
+        }
+
+        private void SetUsageHintRegion(UsageHintRegion region)
+        {
+            if (region == usageHintRegion) return;
+            usageHint.Active = false;
+            usageHint.Hide(this);
+            usageHintRegion = region;
+            quotaHintFrozen = false;
+            UpdateUsageHint();
+            // A hover is one stable reading. New quota/timestamp data remains
+            // available on the card and is picked up by the next hover.
+            quotaHintFrozen = region == UsageHintRegion.Quota;
+            usageHint.Active = region != UsageHintRegion.None;
+        }
+
+        private void CloseUsageHint()
+        {
+            SetUsageHintRegion(UsageHintRegion.None);
+        }
+
+        private void OnUsageHintPopup(object sender, PopupEventArgs e)
+        {
+            // A ToolTip is attached to this single owner-drawn Form. Restrict
+            // its automatic popup to the actual quota/footer hit regions.
+            e.Cancel = usageHintRegion == UsageHintRegion.None || !IsHandleCreated ||
+                GetUsageHintRegion(PointToClient(Control.MousePosition)) != usageHintRegion;
         }
 
         protected override void Dispose(bool disposing)
         {
             if (disposing)
             {
+                CloseUsageHint();
                 usageHint.Dispose();
                 if (glass != null) glass.Dispose();
             }
@@ -1283,6 +1335,7 @@ namespace CodexRateMonitorNative
 
         public new void Hide()
         {
+            CloseUsageHint();
             if (glass != null) glass.Hide();
             // Native no-activate shows can leave Form.Visible behind the HWND.
             if (IsHandleCreated) NativeMethods.ShowWindow(Handle, 0);
@@ -1307,6 +1360,7 @@ namespace CodexRateMonitorNative
                      ControlStyles.OptimizedDoubleBuffer, true);
             glass = new GlassBackdrop(this);
             glass.StatusChanged += delegate { RefreshSurface(); };
+            usageHint.Popup += OnUsageHintPopup;
             ApplySettings(initialSettings);
         }
 
@@ -1337,6 +1391,7 @@ namespace CodexRateMonitorNative
 
         public void ApplySettings(MonitorSettings value)
         {
+            CloseUsageHint();
             settings = value;
             string newMode = string.IsNullOrEmpty(value.OverlayMode) ? "desktop" : value.OverlayMode;
             bool modeChanged = overlayMode != newMode;
@@ -1565,6 +1620,7 @@ namespace CodexRateMonitorNative
                 Stopwatch.GetTimestamp());
             if (fullscreenVisibility.Suppressed)
             {
+                CloseUsageHint();
                 // Hide natively too: ShowWindow/SetWindowPos can leave the
                 // managed Visible flag false while the HWND is still visible.
                 if (glass != null) glass.Hide();
@@ -1589,6 +1645,7 @@ namespace CodexRateMonitorNative
                 Stopwatch.GetTimestamp());
             if (fullscreenVisibility.Suppressed)
             {
+                CloseUsageHint();
                 if (glass != null) glass.Hide();
                 NativeMethods.ShowWindow(Handle, 0);
                 return;
@@ -1619,21 +1676,34 @@ namespace CodexRateMonitorNative
             Location = ResolveDesktopLocation();
         }
 
-        // The desktop overlay stays topmost while visible so it can cover the shell
-        // taskbar (which is itself topmost). Re-asserted every 50ms by the
-        // dedicated topmostTimer to stay locked above the taskbar at all times,
-        // like desktop lyric overlays.
+        // Keep the desktop overlay above ordinary/shell windows, but never
+        // raise it over the native hint being read by the user. A stable
+        // topmost window needs no repeated SetWindowPos traffic.
         private new void BringToFront()
         {
             if (userHidden || fullscreenVisibility.Suppressed)
                 return;
-            NativeMethods.SetWindowPos(
-                Handle,
-                NativeMethods.HWND_TOPMOST,
-                0, 0, 0, 0,
-                NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE |
-                NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW);
+            bool readingHint = usageHintRegion != UsageHintRegion.None && IsHandleCreated &&
+                ClientRectangle.Contains(PointToClient(Control.MousePosition));
+            if (!readingHint && NeedsTopmostRepair())
+                NativeMethods.SetWindowPos(
+                    Handle, NativeMethods.HWND_TOPMOST, 0, 0, 0, 0,
+                    NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE |
+                    NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW);
             if (glass != null) glass.Synchronize();
+        }
+
+        private bool NeedsTopmostRepair()
+        {
+            const int WS_EX_TOPMOST = 0x8;
+            if ((NativeMethods.GetWindowLong(Handle, NativeMethods.GWL_EXSTYLE) & WS_EX_TOPMOST) == 0) return true;
+            IntPtr previous = NativeMethods.GetWindow(Handle, 3); // GW_HWNDPREV
+            for (int count = 0; previous != IntPtr.Zero && count < 64; count++)
+            {
+                if (NativeMethods.IsWindowVisible(previous)) return true;
+                previous = NativeMethods.GetWindow(previous, 3);
+            }
+            return false;
         }
 
         public void ReassertTopmost()
@@ -1718,6 +1788,7 @@ namespace CodexRateMonitorNative
         {
             base.OnMouseDown(e);
             if (!IsDesktopPresentation || e.Button != MouseButtons.Left) return;
+            CloseUsageHint();
             if (TaskToggleRenderer.HideButtonPixelBounds(SurfaceSettings, snapshot, resetCredits, overlayDpi).Contains(e.Location))
             {
                 hideButtonPressed = true;
@@ -1727,6 +1798,12 @@ namespace CodexRateMonitorNative
             if (TaskToggleRenderer.PixelBounds(SurfaceSettings, snapshot, resetCredits, overlayDpi).Contains(e.Location))
             {
                 taskTogglePressed = true;
+                Capture = true;
+                return;
+            }
+            if (GetTaskStatisticsPixelBounds().Contains(e.Location))
+            {
+                taskStatisticsPressed = true;
                 Capture = true;
                 return;
             }
@@ -1746,9 +1823,10 @@ namespace CodexRateMonitorNative
             {
                 taskToggleHover = overToggle;
                 hideButtonHover = overHide;
-                UpdateUsageHint();
             }
-            Cursor = overToggle || overHide ? Cursors.Hand : GetTaskDrawerPixelBounds().Contains(e.Location)
+            SetUsageHintRegion(GetUsageHintRegion(e.Location));
+            bool overStatistics = GetTaskStatisticsPixelBounds().Contains(e.Location);
+            Cursor = overToggle || overHide || overStatistics ? Cursors.Hand : GetTaskDrawerPixelBounds().Contains(e.Location)
                 ? Cursors.Default : Cursors.SizeAll;
             if (dragging)
             {
@@ -1761,6 +1839,14 @@ namespace CodexRateMonitorNative
         {
             base.OnMouseUp(e);
             if (!IsDesktopPresentation) return;
+            if (taskStatisticsPressed)
+            {
+                taskStatisticsPressed = false;
+                Capture = false;
+                if (e.Button == MouseButtons.Left && GetTaskStatisticsPixelBounds().Contains(e.Location))
+                    ToggleTaskStatistics();
+                return;
+            }
             if (hideButtonPressed)
             {
                 hideButtonPressed = false;
@@ -1796,14 +1882,14 @@ namespace CodexRateMonitorNative
         protected override void OnMouseCaptureChanged(EventArgs e)
         {
             base.OnMouseCaptureChanged(e);
-            if (!Capture) { taskTogglePressed = hideButtonPressed = dragging = false; }
+            if (!Capture) { taskTogglePressed = hideButtonPressed = taskStatisticsPressed = dragging = false; }
         }
 
         protected override void OnMouseLeave(EventArgs e)
         {
             base.OnMouseLeave(e);
             taskToggleHover = hideButtonHover = false;
-            UpdateUsageHint();
+            CloseUsageHint();
         }
 
         public void RefreshCountdown()
@@ -3334,6 +3420,16 @@ namespace CodexRateMonitorNative
         public string Danger { get; set; }
         public string Backdrop { get; set; }
         public string BackdropTint { get; set; }
+        // Optional component colors remain inherited until explicitly set.
+        // Keeping "inherit" in settings avoids freezing an old theme's colors.
+        public string BackgroundEnd { get; set; }
+        public string CardBackgroundEnd { get; set; }
+        public string TaskCardBackground { get; set; }
+        public string TaskRowBackground { get; set; }
+        public string StatisticsBackground { get; set; }
+        public string TaskTokenText { get; set; }
+        public string Divider { get; set; }
+        public string SurfaceHighlight { get; set; }
 
         public StyleSettings()
         {
@@ -3344,18 +3440,19 @@ namespace CodexRateMonitorNative
             FontSize = 14;
             ResetFontSize = 13;
             FontFamily = "Microsoft JhengHei UI";
-            Background = "#EDCCA160";
-            CardBackground = "#FFF2D95C";
-            Border = "#C1945A99";
-            Text = "#3F2C22";
-            MutedText = "#634733";
-            Track = "#9B6A3638";
-            Primary = "#A2542B";
-            Secondary = "#646B32";
-            Warning = "#916218";
-            Danger = "#A04132";
-            Backdrop = "acrylic";
-            BackdropTint = "#E5B87445";
+            Background = "#F7E6C9B0";
+            CardBackground = "#FFF1D870";
+            Border = "#C7A06470";
+            Text = "#30291F";
+            MutedText = "#3C3327";
+            Track = "#9A794329";
+            Primary = "#7A5833";
+            Secondary = "#65704A";
+            Warning = "#8B410B";
+            Danger = "#A13E34";
+            Backdrop = "none";
+            BackdropTint = "#F5D89A30";
+            ResetSurfaceColors();
         }
 
         public void Normalize()
@@ -3373,18 +3470,44 @@ namespace CodexRateMonitorNative
             ResetFontSize = Math.Max(9, Math.Min(18, ResetFontSize));
             if (string.IsNullOrWhiteSpace(FontFamily))
                 FontFamily = "Microsoft JhengHei UI";
-            Background = ColorTools.Normalize(Background, "#EDCCA160");
-            CardBackground = ColorTools.Normalize(CardBackground, "#FFF2D95C");
-            Border = ColorTools.Normalize(Border, "#C1945A99");
-            Text = ColorTools.Normalize(Text, "#3F2C22");
-            MutedText = ColorTools.Normalize(MutedText, "#634733");
-            Track = ColorTools.Normalize(Track, "#9B6A3638");
-            Primary = ColorTools.Normalize(Primary, "#A2542B");
-            Secondary = ColorTools.Normalize(Secondary, "#646B32");
-            Warning = ColorTools.Normalize(Warning, "#916218");
-            Danger = ColorTools.Normalize(Danger, "#A04132");
+            Background = ColorTools.Normalize(Background, "#F7E6C9B0");
+            CardBackground = ColorTools.Normalize(CardBackground, "#FFF1D870");
+            Border = ColorTools.Normalize(Border, "#C7A06470");
+            Text = ColorTools.Normalize(Text, "#30291F");
+            MutedText = ColorTools.Normalize(MutedText, "#3C3327");
+            Track = ColorTools.Normalize(Track, "#9A794329");
+            Primary = ColorTools.Normalize(Primary, "#7A5833");
+            Secondary = ColorTools.Normalize(Secondary, "#65704A");
+            Warning = ColorTools.Normalize(Warning, "#8B410B");
+            Danger = ColorTools.Normalize(Danger, "#A13E34");
             Backdrop = string.Equals(Backdrop, "acrylic", StringComparison.OrdinalIgnoreCase) ? "acrylic" : "none";
-            BackdropTint = CustomizationValues.NormalizeColor(BackdropTint, "#E5B87445");
+            BackdropTint = CustomizationValues.NormalizeColor(BackdropTint, "#F5D89A30");
+            BackgroundEnd = NormalizeSurfaceColor(BackgroundEnd);
+            CardBackgroundEnd = NormalizeSurfaceColor(CardBackgroundEnd);
+            TaskCardBackground = NormalizeSurfaceColor(TaskCardBackground);
+            TaskRowBackground = NormalizeSurfaceColor(TaskRowBackground);
+            StatisticsBackground = NormalizeSurfaceColor(StatisticsBackground);
+            TaskTokenText = NormalizeSurfaceColor(TaskTokenText);
+            Divider = NormalizeSurfaceColor(Divider);
+            SurfaceHighlight = NormalizeSurfaceColor(SurfaceHighlight);
+        }
+
+        internal void ResetSurfaceColors()
+        {
+            BackgroundEnd = CardBackgroundEnd = TaskCardBackground = TaskRowBackground =
+                StatisticsBackground = TaskTokenText = Divider = SurfaceHighlight = "inherit";
+        }
+
+        private static string NormalizeSurfaceColor(string value)
+        {
+            string color = (value ?? "").Trim();
+            return CustomizationValues.IsHexColor(color) ? ColorTools.Normalize(color, "#00000000") : "inherit";
+        }
+
+        internal static Color ResolveColor(string value, string inherited)
+        {
+            string color = (value ?? "").Trim();
+            return ColorTools.Parse(CustomizationValues.IsHexColor(color) ? color : inherited);
         }
 
         public StyleSettings Clone()
@@ -3409,7 +3532,15 @@ namespace CodexRateMonitorNative
                 Warning = Warning,
                 Danger = Danger,
                 Backdrop = Backdrop,
-                BackdropTint = BackdropTint
+                BackdropTint = BackdropTint,
+                BackgroundEnd = BackgroundEnd,
+                CardBackgroundEnd = CardBackgroundEnd,
+                TaskCardBackground = TaskCardBackground,
+                TaskRowBackground = TaskRowBackground,
+                StatisticsBackground = StatisticsBackground,
+                TaskTokenText = TaskTokenText,
+                Divider = Divider,
+                SurfaceHighlight = SurfaceHighlight
             };
         }
     }

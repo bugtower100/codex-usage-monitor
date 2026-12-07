@@ -51,7 +51,7 @@ namespace CodexRateMonitorNative
             var output = new StringBuilder();
             output.Append("/* 仅支持以下 :root 主题变量，不是完整 CSS。\n");
             output.Append("   Supported theme variables only; not a full CSS stylesheet.\n");
-            output.Append("   Colors: #RRGGBB or #RRGGBBAA. */\n:root {\n");
+            output.Append("   Colors: #RRGGBB or #RRGGBBAA; component colors also accept inherit. */\n:root {\n");
             foreach (Variable variable in Variables)
             {
                 string value = variable.Format(snapshot);
@@ -76,6 +76,14 @@ namespace CodexRateMonitorNative
             var values = new List<Variable>();
             AddColor(values, "--background", s => s.Style.Background, (s, v) => s.Style.Background = v);
             AddColor(values, "--card-background", s => s.Style.CardBackground, (s, v) => s.Style.CardBackground = v);
+            AddSurfaceColor(values, "--background-end", s => s.Style.BackgroundEnd, (s, v) => s.Style.BackgroundEnd = v);
+            AddSurfaceColor(values, "--card-background-end", s => s.Style.CardBackgroundEnd, (s, v) => s.Style.CardBackgroundEnd = v);
+            AddSurfaceColor(values, "--task-card-background", s => s.Style.TaskCardBackground, (s, v) => s.Style.TaskCardBackground = v);
+            AddSurfaceColor(values, "--task-row-background", s => s.Style.TaskRowBackground, (s, v) => s.Style.TaskRowBackground = v);
+            AddSurfaceColor(values, "--statistics-background", s => s.Style.StatisticsBackground, (s, v) => s.Style.StatisticsBackground = v);
+            AddSurfaceColor(values, "--task-token-text", s => s.Style.TaskTokenText, (s, v) => s.Style.TaskTokenText = v);
+            AddSurfaceColor(values, "--divider", s => s.Style.Divider, (s, v) => s.Style.Divider = v);
+            AddSurfaceColor(values, "--surface-highlight", s => s.Style.SurfaceHighlight, (s, v) => s.Style.SurfaceHighlight = v);
             AddColor(values, "--border", s => s.Style.Border, (s, v) => s.Style.Border = v);
             AddColor(values, "--text", s => s.Style.Text, (s, v) => s.Style.Text = v);
             AddColor(values, "--muted-text", s => s.Style.MutedText, (s, v) => s.Style.MutedText = v);
@@ -145,6 +153,19 @@ namespace CodexRateMonitorNative
                 Parse = value => ParseColor(name, value),
                 Set = (settings, value) => set(settings, (string)value),
                 Format = get
+            });
+        }
+
+        private static void AddSurfaceColor(List<Variable> values, string name,
+            Func<MonitorSettings, string> get, Action<MonitorSettings, string> set)
+        {
+            values.Add(new Variable
+            {
+                Name = name,
+                Parse = value => string.Equals(value, "inherit", StringComparison.OrdinalIgnoreCase)
+                    ? "inherit" : ParseColor(name, value),
+                Set = (settings, value) => set(settings, (string)value),
+                Format = settings => string.IsNullOrWhiteSpace(get(settings)) ? "inherit" : get(settings)
             });
         }
 

@@ -61,6 +61,7 @@ internal static class TaskDrawerRegression
     private static object Sample(string language)
     {
         object view = New("TaskDrawerView");
+        Set(view, "CurrentProject", language == "en" ? "Codex Monitor" : "悬浮监视器");
         Set(view, "CurrentTitle", language == "en" ? "Refine autumn glass and the task drawer" :
             language == "zh-TW" ? "優化秋日玻璃主題與工作面板" : "优化秋日玻璃主题与任务面板");
         Set(view, "CurrentStatus", T("TaskStateRunning", language));
@@ -68,6 +69,7 @@ internal static class TaskDrawerRegression
         Set(view, "WeekTokens", "1,265,438");
         Set(view, "MonthTokens", "6,843,991");
         Set(view, "MaxTokens", "128,604");
+        Set(view, "MaxTaskTitle", language == "en" ? "Improve the codebase architecture" : "改进项目架构与显示稳定性");
         Set(view, "StatisticsNote", T("TaskDrawerStatisticsLocal", language));
         string[] names = language == "en" ? new[] { "Fix high-DPI layout", "Add weekly usage", "Check task status", "Reduce overlay repaints", "Export theme" } :
             language == "zh-TW" ? new[] { "修復高 DPI 版面", "新增本週用量統計", "檢查背景工作狀態", "改善懸浮窗重新整理", "匯出主題樣式" } :
@@ -77,19 +79,33 @@ internal static class TaskDrawerRegression
         for (int index = 0; index < names.Length; index++)
         {
             object row = New("TaskDrawerRow");
+            Set(row, "Project", language == "en" ? "Project " + (index + 1) : new[] { "龙岗", "OC", "环境评估", "任务监控", "主题设计" }[index]);
             Set(row, "Title", names[index]); Set(row, "Tokens", tokens[index]); rows.Add(row);
         }
         return view;
     }
 
-    private static int Height(object view)
+    private static MethodInfo DrawerMethod(string name, int parameterCount)
     {
-        return (int)drawerType.GetMethod("GetLogicalHeight", Static).Invoke(null, new object[] { view });
+        foreach (MethodInfo method in drawerType.GetMethods(Static))
+            if (method.Name == name && method.GetParameters().Length == parameterCount) return method;
+        throw new MissingMethodException(name);
     }
 
-    private static void Paint(Graphics graphics, object settings, object view, RectangleF bounds, float scale, float scroll)
+    private static int Height(object view, bool expanded = false)
     {
-        drawerType.GetMethod("Paint", Static).Invoke(null, new object[] { graphics, settings, view, bounds, scale, scroll });
+        return (int)DrawerMethod("GetLogicalHeight", 2).Invoke(null, new object[] { view, expanded });
+    }
+
+    private static RectangleF StatisticsBounds(object view, RectangleF bounds, float scroll)
+    {
+        return (RectangleF)DrawerMethod("GetStatisticsToggleBounds", 3).Invoke(null, new object[] { view, bounds, scroll });
+    }
+
+    private static void Paint(Graphics graphics, object settings, object view, RectangleF bounds,
+        float scale, float scroll, bool expanded = false)
+    {
+        DrawerMethod("Paint", 7).Invoke(null, new object[] { graphics, settings, view, bounds, scale, scroll, expanded });
     }
 
     private static bool SamePixels(Bitmap left, Bitmap right)
@@ -101,13 +117,13 @@ internal static class TaskDrawerRegression
         return true;
     }
 
-    private static Bitmap Render(object settings, object view, int width, float scale)
+    private static Bitmap Render(object settings, object view, int width, float scale, bool expanded = false)
     {
-        var bitmap = new Bitmap((int)Math.Ceiling(width * scale), (int)Math.Ceiling(Height(view) * scale), PixelFormat.Format32bppPArgb);
+        var bitmap = new Bitmap((int)Math.Ceiling(width * scale), (int)Math.Ceiling(Height(view, expanded) * scale), PixelFormat.Format32bppPArgb);
         using (Graphics graphics = Graphics.FromImage(bitmap))
         {
-            graphics.Clear(Color.FromArgb(237, 204, 161));
-            Paint(graphics, settings, view, new RectangleF(0, 0, width, Height(view)), scale, 0);
+            graphics.Clear(Color.FromArgb(247, 230, 201));
+            Paint(graphics, settings, view, new RectangleF(0, 0, width, Height(view, expanded)), scale, 0, expanded);
         }
         return bitmap;
     }
@@ -121,8 +137,22 @@ internal static class TaskDrawerRegression
         {
             object settings = New("MonitorSettings"); Set(settings, "Language", language);
             object sample = Sample(language);
-            Check(Height(sample) <= 300, "five recent tasks exceeded the compact height budget");
+            Check(Height(sample) <= 360 && Height(sample, true) <= 480,
+                "five project/conversation rows exceeded the bounded height budget");
+            Check((int)DrawerMethod("GetLogicalHeight", 1).Invoke(null, new object[] { sample }) == Height(sample),
+                "default drawer layout expanded statistics");
+            Check(Height(sample, true) - Height(sample) >= 100, "collapsed statistics did not release their layout space");
+            var fullBounds = new RectangleF(8, 10, 280, Height(sample, true));
+            RectangleF statistics = StatisticsBounds(sample, fullBounds, 0);
+            Check(statistics.Height >= 24 && statistics.Width >= 200 && fullBounds.Contains(statistics),
+                "statistics has no usable full-row click target");
+            Check(StatisticsBounds(sample, new RectangleF(8, 10, 280, 100), 0).IsEmpty,
+                "off-screen statistics still accepts clicks");
+            RectangleF scrolled = StatisticsBounds(sample, new RectangleF(8, 10, 280, 100), statistics.Top - 20);
+            Check(scrolled.Height > 0 && scrolled.Top >= 10 && scrolled.Bottom <= 110,
+                "statistics hit target did not track viewport scrolling");
             Check(Height(New("TaskDrawerView")) > 0 && Height(null) > 0, "empty drawer has no useful layout");
+            foreach (bool expanded in new[] { false, true })
             foreach (int width in new[] { 180, 280, 462 })
             foreach (float scale in new[] { 1f, 1.25f, 1.5f, 2f })
             {
@@ -136,7 +166,7 @@ internal static class TaskDrawerRegression
                     using (Matrix transform = graphics.Transform)
                     {
                         RectangleF clip = graphics.ClipBounds;
-                        Paint(graphics, settings, sample, bounds, scale, 37);
+                        Paint(graphics, settings, sample, bounds, scale, 37, expanded);
                         Check(graphics.ClipBounds == clip, "renderer changed the caller's clip");
                         using (Matrix after = graphics.Transform)
                         {
@@ -167,6 +197,28 @@ internal static class TaskDrawerRegression
                 using (Bitmap six = Render(settings, sample, 280, 1))
                     Check(SamePixels(five, six), "a sixth recent task affected the compact drawer");
             }
+            object changedStatistics = Sample(language);
+            Set(changedStatistics, "WeekTokens", "9,999,999");
+            Set(changedStatistics, "MonthTokens", "99,999,999");
+            Set(changedStatistics, "MaxTokens", "1,999,999");
+            Set(changedStatistics, "MaxTaskTitle", "Changed maximum conversation");
+            using (Bitmap folded = Render(settings, sample, 280, 1))
+            using (Bitmap changedFolded = Render(settings, changedStatistics, 280, 1))
+                Check(SamePixels(folded, changedFolded), "collapsed statistics leaked values or maximum title");
+            using (Bitmap opened = Render(settings, sample, 280, 1, true))
+            using (Bitmap changedOpened = Render(settings, changedStatistics, 280, 1, true))
+                Check(!SamePixels(opened, changedOpened), "expanded statistics did not show changed values");
+            object changedMaximum = Sample(language);
+            Set(changedMaximum, "MaxTaskTitle", "Another maximum conversation");
+            using (Bitmap opened = Render(settings, sample, 280, 1, true))
+            using (Bitmap changedTitle = Render(settings, changedMaximum, 280, 1, true))
+                Check(!SamePixels(opened, changedTitle), "maximum conversation title was not rendered");
+            object noProjects = Sample(language);
+            Set(noProjects, "CurrentProject", null);
+            foreach (object row in (IList)Get(noProjects, "Recent")) Set(row, "Project", null);
+            Check(Height(noProjects) < Height(sample), "missing projects left blank heading rows");
+            using (Bitmap plain = Render(settings, noProjects, 180, 1, true))
+                Check(plain.Width == 180, "missing project metadata failed to render");
             object unavailable = Sample(language), zero = Sample(language);
             Set(unavailable, "CurrentTokens", null); Set(zero, "CurrentTokens", "0");
             using (Bitmap missing = Render(settings, unavailable, 180, 1))
@@ -180,7 +232,9 @@ internal static class TaskDrawerRegression
                 foreach (object row in (IList)Get(huge, "Recent")) Set(row, "Tokens", "9,223,372,036,854,775,807");
                 using (Bitmap normal = Render(settings, Sample(language), 280, 2))
                     normal.Save(Path.Combine(captures, "drawer-" + language + "-normal.png"));
-                using (Bitmap narrow = Render(settings, huge, 180, 2))
+                using (Bitmap opened = Render(settings, Sample(language), 280, 2, true))
+                    opened.Save(Path.Combine(captures, "drawer-" + language + "-statistics.png"));
+                using (Bitmap narrow = Render(settings, huge, 180, 2, true))
                     narrow.Save(Path.Combine(captures, "drawer-" + language + "-narrow-full-numbers.png"));
             }
         }
@@ -269,25 +323,27 @@ internal static class TaskDrawerRegression
 
     private static void CapturePair(Form overlay, string path)
     {
-        if ((bool)Get(overlay, "TaskDrawerExpanded")) Call(overlay, "ToggleTaskDrawer");
+        if (!(bool)Get(overlay, "TaskDrawerExpanded")) Call(overlay, "ToggleTaskDrawer");
+        if ((bool)Get(overlay, "TaskStatisticsExpanded")) Call(overlay, "ToggleTaskStatistics");
         using (Bitmap collapsed = (Bitmap)Call(overlay, "CreateComposedBitmap", true))
         {
-            Call(overlay, "ToggleTaskDrawer");
+            Call(overlay, "ToggleTaskStatistics");
             using (Bitmap expanded = (Bitmap)Call(overlay, "CreateComposedBitmap", true))
             using (var image = new Bitmap(collapsed.Width + expanded.Width + 72, expanded.Height + 104))
             using (Graphics graphics = Graphics.FromImage(image))
             using (var label = new Font("Microsoft YaHei UI", 14, FontStyle.Regular, GraphicsUnit.Pixel))
             using (var title = new Font("Microsoft YaHei UI", 18, FontStyle.Bold, GraphicsUnit.Pixel))
-            using (var brush = new SolidBrush(Color.FromArgb(63, 44, 34)))
+            using (var brush = new SolidBrush(Color.FromArgb(48, 41, 31)))
             {
                 graphics.Clear(Color.FromArgb(249, 241, 229));
                 graphics.DrawString("实际绘制 · 演示数据 / Actual rendering · Sample data", title, brush, 20, 14);
-                graphics.DrawString("收起 / Collapsed", label, brush, 24, 48);
-                graphics.DrawString("展开 / Expanded", label, brush, collapsed.Width + 48, 48);
+                graphics.DrawString("统计收起 / Statistics collapsed", label, brush, 24, 48);
+                graphics.DrawString("统计展开 / Statistics expanded", label, brush, collapsed.Width + 48, 48);
                 graphics.DrawImageUnscaled(collapsed, 24, 76);
                 graphics.DrawImageUnscaled(expanded, collapsed.Width + 48, 76);
                 image.Save(path, ImageFormat.Png);
             }
+            Call(overlay, "ToggleTaskStatistics");
             Call(overlay, "ToggleTaskDrawer");
         }
     }
@@ -345,6 +401,41 @@ internal static class TaskDrawerRegression
             Check(Application.OpenForms.Count == forms && overlay.Controls.Count == 0,
                 "opening created an independent task window or controls");
             Call(overlay, "ToggleTaskDrawer"); Application.DoEvents();
+            Check(!(bool)Get(overlay, "TaskStatisticsExpanded"), "statistics were expanded by default");
+            Size foldedStatisticsSize = overlay.Size;
+            using (var observer = new VisibilityObserver(handle))
+            {
+                for (int index = 0; index < 16; index++)
+                {
+                    Call(overlay, "ToggleTaskStatistics");
+                    Check((bool)Get(overlay, "TaskStatisticsExpanded") && overlay.Handle == handle && IsWindowVisible(handle),
+                        "statistics expansion replaced or hid the overlay");
+                    Check(overlay.Width == foldedStatisticsSize.Width && overlay.Height >= foldedStatisticsSize.Height,
+                        "statistics expansion corrupted the main-window bounds");
+                    Call(overlay, "SetTaskDrawerView", Sample("zh-CN"));
+                    Check((bool)Get(overlay, "TaskStatisticsExpanded"), "task data refresh collapsed statistics");
+                    Call(overlay, "ToggleTaskStatistics");
+                    Check(!(bool)Get(overlay, "TaskStatisticsExpanded") && overlay.Size == foldedStatisticsSize,
+                        "statistics collapse did not restore the previous bounds");
+                }
+                Check(observer.Hides == 0, "statistics toggles sent transient hide messages");
+            }
+            Rectangle statisticsButton = (Rectangle)Get(overlay, "TaskStatisticsBounds");
+            Check(!statisticsButton.IsEmpty && ((Rectangle)Get(overlay, "TaskDrawerBounds")).Contains(statisticsButton),
+                "statistics click target is outside the drawer");
+            Click(overlay, Center(statisticsButton));
+            Check((bool)Get(overlay, "TaskStatisticsExpanded") && !(bool)Field(overlay, "dragging"),
+                "statistics header did not expand in place or began a drag");
+            Call(overlay, "ToggleTaskDrawer"); Call(overlay, "ToggleTaskDrawer");
+            Check((bool)Get(overlay, "TaskStatisticsExpanded"), "closing and reopening the drawer reset the statistics choice");
+            Call(overlay, "HideByUser"); Call(overlay, "ShowByUser");
+            Check((bool)Get(overlay, "TaskStatisticsExpanded"), "hide and restore reset the statistics choice");
+            Click(overlay, Center((Rectangle)Get(overlay, "TaskStatisticsBounds")));
+            Check(!(bool)Get(overlay, "TaskStatisticsExpanded"), "statistics header failed to collapse by mouse");
+            statisticsButton = (Rectangle)Get(overlay, "TaskStatisticsBounds");
+            Mouse(overlay, "OnMouseDown", Center(statisticsButton));
+            Mouse(overlay, "OnMouseUp", new Point(statisticsButton.Left, statisticsButton.Top - 10));
+            Check(!(bool)Get(overlay, "TaskStatisticsExpanded"), "releasing outside statistics activated the control");
             long presentations = (long)Field(overlay, "surfacePresentations");
             for (int index = 0; index < 12; index++) Call(overlay, "SetTaskDrawerView", Sample("zh-CN"));
             Check((long)Field(overlay, "surfacePresentations") == presentations, "identical task content repainted the layered surface");
@@ -383,7 +474,7 @@ internal static class TaskDrawerRegression
                 using (Bitmap bitmap = (Bitmap)Call(overlay, "CreateComposedBitmap", true))
                     Check(bitmap.Size == overlay.Size, "composed bitmap differs from the HWND at DPI " + dpi);
                 Call(overlay, "ToggleTaskDrawer");
-                if (dpi == 192 && !string.IsNullOrEmpty(captures))
+                if (dpi == 96 && !string.IsNullOrEmpty(captures))
                     CapturePair(overlay, Path.Combine(captures, "drawer-integrated-preview.png"));
             }
             Set(style, "Scale", 2d); Set(Get(settings, "Layout"), "StackedCardWidth", 180d);
@@ -392,6 +483,14 @@ internal static class TaskDrawerRegression
             Rectangle clipped = (Rectangle)Get(overlay, "TaskDrawerBounds");
             Mouse(overlay, "OnMouseWheel", Center(clipped), -1200);
             Check((float)Field(overlay, "taskDrawerScroll") > 0, "short viewport could not scroll to later content");
+            Call(overlay, "ToggleTaskStatistics");
+            Mouse(overlay, "OnMouseWheel", Center((Rectangle)Get(overlay, "TaskDrawerBounds")), -12000);
+            Check((float)Field(overlay, "taskDrawerScroll") > 0, "expanded statistics could not scroll within a clipped viewport");
+            Call(overlay, "ToggleTaskStatistics");
+            float foldedScroll = (float)Field(overlay, "taskDrawerScroll");
+            Mouse(overlay, "OnMouseWheel", Center((Rectangle)Get(overlay, "TaskDrawerBounds")), -12000);
+            Check((float)Field(overlay, "taskDrawerScroll") == foldedScroll,
+                "collapsing statistics left the scroll offset beyond the shorter content");
             Mouse(overlay, "OnMouseWheel", Center(clipped), 12000);
             Check((float)Field(overlay, "taskDrawerScroll") == 0, "scrolling above the start was not clamped");
             Call(overlay, "ToggleTaskDrawer");
@@ -422,7 +521,7 @@ internal static class TaskDrawerRegression
             string captures = args.Length > 1 ? args[1] : "";
             if (!string.IsNullOrEmpty(captures)) Directory.CreateDirectory(captures);
             VerifyRenderer(captures); VerifyFooter(); VerifyOverlay(captures);
-            Console.WriteLine("PASS " + assertions + " task drawer assertions: one HWND, 24 open/close cycles, no transient hide, content deduplication, input, hide/restore, clipping, scrolling and DPI.");
+            Console.WriteLine("PASS " + assertions + " task drawer assertions: one HWND, 24 drawer cycles, 16 statistics cycles, project hierarchy, max conversation, no transient hide, content deduplication, input, hide/restore, clipping, scrolling and DPI.");
             return 0;
         }
         catch (Exception error) { Console.Error.WriteLine(error); return 1; }

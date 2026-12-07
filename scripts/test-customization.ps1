@@ -205,6 +205,89 @@ internal static class CustomizationRegression
         Check((string)Get(mascot, "Alignment") == "center", "Invalid image alignment fallback");
     }
 
+    private static void ComponentColors()
+    {
+        string[] properties = { "BackgroundEnd", "CardBackgroundEnd", "TaskCardBackground", "TaskRowBackground",
+            "StatisticsBackground", "TaskTokenText", "Divider", "SurfaceHighlight" };
+        string[] names = { "background-end", "card-background-end", "task-card-background", "task-row-background",
+            "statistics-background", "task-token-text", "divider", "surface-highlight" };
+        object legacy = Static(settingsType, "Parse", "{\"Style\":{\"Background\":\"#11223380\",\"CardBackground\":\"#44556640\"}}");
+        object legacyStyle = Get(legacy, "Style");
+        Type styleType = legacyStyle.GetType();
+        foreach (string property in properties)
+            Check((string)Get(legacyStyle, property) == "inherit", "Old JSON froze a new component color: " + property);
+        object inherited = Import(":root { --card-background: #CCDD9980; --task-card-background: INHERIT; }", legacy);
+        object inheritedStyle = Get(inherited, "Style");
+        Color resolved = (Color)Static(styleType, "ResolveColor", Get(inheritedStyle, "TaskCardBackground"), Get(inheritedStyle, "CardBackground"));
+        Check(SameColor(resolved, Color.FromArgb(128, 204, 221, 153)), "Task card inheritance lost the parent RGBA");
+        Set(inheritedStyle, "CardBackground", "#33445560"); Call(inheritedStyle, "Normalize");
+        resolved = (Color)Static(styleType, "ResolveColor", Get(inheritedStyle, "TaskCardBackground"), Get(inheritedStyle, "CardBackground"));
+        Check(SameColor(resolved, Color.FromArgb(96, 51, 68, 85)), "Inherited task color stopped following later parent edits");
+        Check((string)Get(inheritedStyle, "TaskCardBackground") == "inherit", "Normalize materialized an inherited color");
+        Check((string)Get(legacyStyle, "CardBackground") == "#44556640", "Component import changed legacy basis");
+
+        var css = new StringBuilder(":root {");
+        foreach (string name in names) css.Append(" --").Append(name).Append(": #12345678;");
+        css.Append(" }");
+        object explicitColors = Import(css.ToString(), inherited);
+        object explicitStyle = Get(explicitColors, "Style");
+        Set(explicitStyle, "CardBackground", "#FFFFFF00");
+        foreach (string property in properties)
+        {
+            Color color = (Color)Static(styleType, "ResolveColor", Get(explicitStyle, property), "#FFFFFF00");
+            Check(SameColor(color, Color.FromArgb(120, 18, 52, 86)), "Component RGBA changed or multiplied its alpha: " + property);
+        }
+        object clone = Call(explicitColors, "Clone");
+        Check(Export(clone) == Export(explicitColors), "Component clone lost a color override");
+        Check(Export(Import(Export(explicitColors), Settings())) == Export(explicitColors), "Component colors failed CSS round trip");
+        object restored = Static(settingsType, "Parse", Json.Serialize(explicitColors));
+        Check(Export(restored) == Export(explicitColors), "Component colors failed JSON round trip");
+        object reset = Import(":root { --task-card-background: inherit; --background-end: inherit; }", explicitColors);
+        Check((string)Get(Get(reset, "Style"), "TaskCardBackground") == "inherit" &&
+            (string)Get(Get(reset, "Style"), "BackgroundEnd") == "inherit", "Explicit inheritance reset was lost");
+        foreach (string property in properties) Set(Get(clone, "Style"), property, "invalid");
+        Call(Get(clone, "Style"), "Normalize");
+        foreach (string property in properties)
+            Check((string)Get(Get(clone, "Style"), property) == "inherit", "Invalid persisted component color did not safely inherit");
+        foreach (string invalid in new[] { ":root { --background: inherit; }", ":root { --task-card-background: #12345; }",
+            ":root { --background-end: linear-gradient(red, blue); }", ":root { --surface-highlight: url(test); }",
+            ":root { --divider: inherit; --divider: #112233; }", ":root { --task-token-text: var(--text); }" })
+            InvalidCss(invalid, explicitColors);
+    }
+
+    private static void StaticSurfaceRendering()
+    {
+        object settings = Import(":root { --backdrop: none; --background: #FF000080; --background-end: #0000FF80; " +
+            "--card-background: #00000000; --card-background-end: inherit; --border: #00000000; --surface-highlight: #FFFFFF00; }", Settings());
+        Set(settings, "DisplayLines", "2"); Set(settings, "ShowResetCredits", false);
+        object style = Get(settings, "Style");
+        Set(style, "Scale", 1d / 0.85d); Set(style, "CornerRadius", 0d);
+        Set(style, "FontFamily", FontFamily.GenericSansSerif.Name);
+        RectangleF card = (RectangleF)Get(Layout(settings, 2, false, Size.Empty), "StatusBounds");
+        int x = (int)(card.Left + card.Width / 2);
+        int top = (int)card.Top + 8, bottom = (int)card.Bottom - 8;
+        using (Bitmap bitmap = (Bitmap)Static(rendererType, "CreateBitmap", settings, null, null, "", 96))
+        {
+            Color first = bitmap.GetPixel(x, top), last = bitmap.GetPixel(x, bottom);
+            Check(Math.Abs(first.A - 128) <= 1 && Math.Abs(last.A - 128) <= 1,
+                "Background gradient changed its requested alpha");
+            Check(first.R > last.R + 100 && last.B > first.B + 100, "Background gradient did not reach separate color layers");
+        }
+        settings = Import(":root { --background: #00000000; --background-end: inherit; " +
+            "--card-background: #00FF0080; --card-background-end: #0000FF40; }", settings);
+        using (Bitmap bitmap = (Bitmap)Static(rendererType, "CreateBitmap", settings, null, null, "", 96))
+        {
+            Color first = bitmap.GetPixel(x, top), last = bitmap.GetPixel(x, bottom);
+            Check(first.A > last.A + 35, "Card gradient alpha was flattened or replaced by a fixed opacity");
+            Check(first.G > last.G + 100 && last.B > first.B + 100, "Card gradient lost independent end color");
+        }
+        using (Bitmap bitmap = (Bitmap)Static(rendererType, "CreateBitmapWithBackdrop", settings, null, null, "", 96, true))
+        {
+            Check(bitmap.GetPixel(x, top).A >= 250 && bitmap.GetPixel(x, bottom).A >= 250,
+                "Gradient endpoints bypassed native-material readability fallback");
+        }
+    }
+
     private static object Window(DateTimeOffset deadline)
     {
         object window = Create("WindowUsage");
@@ -409,10 +492,10 @@ internal static class CustomizationRegression
             layoutType = assembly.GetType("CodexRateMonitorNative.OverlayLayout", true);
             cacheType = assembly.GetType("CodexRateMonitorNative.MascotImageCache", true);
             rendererType = assembly.GetType("CodexRateMonitorNative.OverlayRenderer", true);
-            SettingsAndCss(); Countdown(); Layouts();
+            SettingsAndCss(); ComponentColors(); Countdown(); Layouts(); StaticSurfaceRendering();
             if (args.Length > 2) BundledThemes(args[2]);
             ImagesAndDpi(Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location), args.Length > 1 ? args[1] : "");
-            Console.WriteLine("PASS " + checks + " customization assertions: CSS atomicity/round-trip, local-time warning boundaries, layouts, image alpha and DPI dimensions.");
+            Console.WriteLine("PASS " + checks + " customization assertions: CSS atomicity/round-trip/inheritance, static surface RGBA, local-time warning boundaries, layouts, image alpha and DPI dimensions.");
         }
         catch (Exception error)
         {

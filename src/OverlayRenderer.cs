@@ -112,6 +112,8 @@ namespace CodexRateMonitorNative
         private DateTimeOffset now;
         private bool readableFallback;
         private float panelExtension;
+        private Color cardGradientEnd;
+        private Color surfaceHighlight;
 
         public static Size GetLogicalSize(MonitorSettings settings, bool credits)
         {
@@ -245,6 +247,9 @@ namespace CodexRateMonitorNative
                 MascotImageCache.Draw(g, layout.MascotBounds, settings.Mascot);
 
             Color outer = ColorTools.Parse(settings.Style.Background);
+            Color outerEnd = StyleSettings.ResolveColor(settings.Style.BackgroundEnd, settings.Style.Background);
+            cardGradientEnd = StyleSettings.ResolveColor(settings.Style.CardBackgroundEnd, settings.Style.CardBackground);
+            surfaceHighlight = StyleSettings.ResolveColor(settings.Style.SurfaceHighlight, "#FFFFFF28");
             Color border = ColorTools.Parse(settings.Style.Border);
             Color card = ColorTools.Parse(settings.Style.CardBackground);
             Color text = ColorTools.Parse(settings.Style.Text);
@@ -256,10 +261,12 @@ namespace CodexRateMonitorNative
                 // contrast, or when Windows transparency is disabled. Preserve
                 // legibility instead of leaving pale text on a busy desktop.
                 outer = GlassThemeValues.EnsureAlpha(outer, 235);
+                outerEnd = GlassThemeValues.EnsureAlpha(outerEnd, 235);
                 card = GlassThemeValues.EnsureAlpha(card, 230);
+                cardGradientEnd = GlassThemeValues.EnsureAlpha(cardGradientEnd, 230);
             }
 
-            using (var outerBrush = new SolidBrush(outer))
+            using (Brush outerBrush = CreateSurfaceBrush(panel, outer, outerEnd))
             using (var borderPen = new Pen(border, 1f))
             using (GraphicsPath outerPath = DrawingHelpers.RoundRect(
                 new RectangleF(panel.X + 0.5f, panel.Y + 0.5f,
@@ -275,6 +282,7 @@ namespace CodexRateMonitorNative
                 }
                 g.FillPath(outerBrush, outerPath);
                 g.DrawPath(borderPen, outerPath);
+                DrawSurfaceHighlight(g, panel, radius);
             }
 
             int visible = UsagePanelTools.GetVisibleWindows(settings, snapshot);
@@ -296,12 +304,36 @@ namespace CodexRateMonitorNative
                 DrawCreditsCard(g, layout.CreditsBounds, card, text, muted, track);
         }
 
+        // These static fills reuse the existing bitmap; they allocate no extra
+        // image surfaces, timers, captures, or persistent texture caches.
+        private static Brush CreateSurfaceBrush(RectangleF bounds, Color top, Color bottom)
+        {
+            if (top.ToArgb() == bottom.ToArgb()) return new SolidBrush(top);
+            return new LinearGradientBrush(bounds, top, bottom, LinearGradientMode.Vertical);
+        }
+
+        private void FillCardSurface(Graphics g, RectangleF bounds, float radius, Color top, Color bottom)
+        {
+            using (Brush brush = CreateSurfaceBrush(bounds, top, bottom))
+            using (GraphicsPath path = DrawingHelpers.RoundRect(bounds, radius))
+                g.FillPath(brush, path);
+            DrawSurfaceHighlight(g, bounds, radius);
+        }
+
+        private void DrawSurfaceHighlight(Graphics g, RectangleF bounds, float radius)
+        {
+            if (surfaceHighlight.A == 0) return;
+            float inset = Math.Max(2, Math.Min(radius + 1, bounds.Width / 3));
+            if (bounds.Width <= inset * 2 || bounds.Height <= 2) return;
+            using (var pen = new Pen(surfaceHighlight, 0.7f))
+                g.DrawLine(pen, bounds.Left + inset, bounds.Top + 1.2f,
+                    bounds.Right - inset, bounds.Top + 1.2f);
+        }
+
         private void DrawStatusCard(Graphics g, RectangleF bounds, Color card, Color text)
         {
-            using (var brush = new SolidBrush(card))
-            using (GraphicsPath path = DrawingHelpers.RoundRect(bounds,
-                Math.Max(0, (float)settings.Style.CornerRadius - 3f)))
-                g.FillPath(brush, path);
+            FillCardSurface(g, bounds, Math.Max(0, (float)settings.Style.CornerRadius - 3f),
+                card, cardGradientEnd);
             using (var font = new Font(settings.Style.FontFamily, (float)settings.Style.FontSize,
                 FontStyle.Regular, GraphicsUnit.Pixel))
             using (var brush = new SolidBrush(text))
@@ -325,9 +357,7 @@ namespace CodexRateMonitorNative
             Color track)
         {
             float cardRadius = Math.Max(0, (float)settings.Style.CornerRadius - 3f);
-            using (var brush = new SolidBrush(card))
-            using (GraphicsPath path = DrawingHelpers.RoundRect(bounds, cardRadius))
-                g.FillPath(brush, path);
+            FillCardSurface(g, bounds, cardRadius, card, cardGradientEnd);
 
             WindowUsage usage = snapshot == null ? null : (primary ? snapshot.Primary : snapshot.Secondary);
             string label = primary ? I18n.Translate("FiveHour", settings.Language) : I18n.Translate("SevenDay", settings.Language);
@@ -418,6 +448,7 @@ namespace CodexRateMonitorNative
             bool hasExpiry = CountdownDisplay.TryGetCreditsDeadline(info.EarliestExpiry, out expiryDeadline);
             double daysLeft = hasExpiry ? (expiryDeadline - now).TotalDays : 99d;
             Color cardFill = card;
+            Color cardEnd = cardGradientEnd;
             if (daysLeft <= 3d)
             {
                 Color danger = ColorTools.Parse(settings.Style.Danger);
@@ -426,11 +457,14 @@ namespace CodexRateMonitorNative
                     Math.Min(255, card.R + 38),
                     (card.G + danger.G) / 2,
                     (card.B + danger.B) / 2);
+                cardEnd = Color.FromArgb(
+                    cardEnd.A,
+                    Math.Min(255, cardEnd.R + 38),
+                    (cardEnd.G + danger.G) / 2,
+                    (cardEnd.B + danger.B) / 2);
             }
 
-            using (var brush = new SolidBrush(cardFill))
-            using (GraphicsPath path = DrawingHelpers.RoundRect(bounds, cardRadius))
-                g.FillPath(brush, path);
+            FillCardSurface(g, bounds, cardRadius, cardFill, cardEnd);
 
             string count = string.Format(CultureInfo.InvariantCulture,
                 I18n.Translate("CreditsBadge", settings.Language),

@@ -65,6 +65,11 @@ jobs:
         shell: pwsh
         run: ./scripts/test-task-notifications.ps1
 
+      - name: Verify stable overlay hover hints
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: pwsh
+        run: ./scripts/test-overlay-hints.ps1
+
       - name: Verify native glass, alpha backgrounds and fallback
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: pwsh

@@ -10,13 +10,13 @@
 
 ## 秋日玻璃效果
 
-“秋日预设”替代原浅色预设。蜂蜜色底、奶油色卡片、焦糖橙和枫叶红保持暖色层次，文字保持不透明。外观设置的“玻璃效果”中选择原生玻璃，并分别调整底色、卡片的不透明度和玻璃色调；通常保持整体不透明度为 100%。这些背景透明度不会再被直接赋给不接受透明色的 WinForms 窗口背景，修复“控件不支持透明的背景色”错误。
+“秋日预设”替代原浅色预设。浅羊皮纸底色、细金边与茶铜／橄榄色进度条保持暖色层次，文字保持不透明。预设默认使用不模糊的透光效果，避免厚重磨砂；需要原生磨砂时，可以在“玻璃效果”中切换。底色与卡片分别控制不透明度，整体不透明度通常保持 100%。这些背景透明度不会再被直接赋给不接受透明色的 WinForms 窗口背景，修复“控件不支持透明的背景色”错误。
 
 桌面悬浮模式的原生玻璃通过 Windows 合成器处理主悬浮窗背后的内容。Windows 11 优先使用系统 Acrylic 材质；Windows 10 尝试原生 Acrylic / Blur。是否可用由系统版本、显卡和系统设置决定。高对比度、远程会话、系统关闭透明效果或原生调用不可用时，自动改用较实的清晰底色。窗口吸附模式也使用清晰底色，保证鼠标点击继续传递到被吸附的应用。伴随背景只覆盖卡片区域，不覆盖顶部图片的透明留白，并随主窗移动、隐藏和销毁。
 
 想先比较透光效果，可以将“背景效果”设为“不模糊”，保留底色和卡片的透明度；想比较原生模糊，则切换到桌面悬浮模式并选择“原生毛玻璃”。整体不透明度保持 100%，文字不会随着背景一起变淡。
 
-构建包内提供两份可直接导入的主题：`style-examples/autumn-translucent.css` 为透光版，`style-examples/autumn.css` 为原生毛玻璃版。两版使用相同的秋日配色和布局，便于在同一桌面背景上对比。
+构建包内提供两份可直接导入的主题：`style-examples/autumn-translucent.css` 为透光版，`style-examples/autumn.css` 为原生毛玻璃版。两版使用相同的浅秋配色和布局，磨砂版进一步降低前景覆盖，便于在同一桌面背景上对比。当前任务卡片、交替行、统计区和 Token 强调色可以独立设置；改条纹颜色不会再连带改变数字颜色。
 
 设置页中的预览用于检查配色和布局；实际背景模糊以桌面的主悬浮窗为准。`--backdrop` 是程序显式支持的主题变量，仍不接受任意浏览器 CSS 或 `backdrop-filter` 规则。
 
@@ -24,7 +24,11 @@
 
 点击悬浮条底部的任务入口，任务区在同一个窗口内向下展开；再次点击箭头收起。屏幕下方空间不足时，整个悬浮窗向上调整，任务区仍在悬浮条下方；小屏幕可在任务区使用滚轮。窗口和按钮位置不会随每轮扫描重建，相同任务快照不会额外触发重绘。
 
-任务区只保留三部分：当前任务及本轮 Token、最近最多 5 条任务及各自 Token、本周／本月／最高单次用量。没有进行中的任务时直接显示空闲。一个会话中的不同轮次分别计入近期任务，不把整个会话的累计值冒充当前轮次用量。
+任务区只保留当前任务、最近最多 5 条任务和可折叠的用量统计。项目名以较大的粗体显示，对话名另起一行并略微缩进，Token 在右侧对齐；项目名来自日志记录的工作目录，缺失时不从对话内容猜测。没有进行中的任务时直接显示空闲。一个会话中的不同轮次分别计入近期任务，不把整个会话的累计值冒充当前轮次用量。
+
+“用量统计”默认收起。点击后显示本周／本月／最高单次三列，以及最高单次用量对应的对话名；再次点击收起。普通刷新、折叠任务区或隐藏后恢复都会保留本次运行中的统计展开选择。长标题按可用空间换行或省略，小屏幕仍可滚动。最高对话从完整的已索引记录中选取，可以不在最近 5 条之内；并列时优先显示较新的任务。
+
+额度详情提示只在鼠标停留于额度区域时出现，任务列表和统计区不会再弹出额度白框。同一次停留期间保持提示内容稳定，下次停留读取最新额度和更新时间；额度卡片照常刷新。置顶检查会避让提示，且仅在窗口顺序确实变化时重新置顶。
 
 底部右侧的减号按钮一键隐藏整个悬浮窗。隐藏后继续统计和发送完成提醒，自动刷新不会将窗口重新显示；通过托盘菜单“显示悬浮窗”或双击托盘图标恢复。折叠任务区和隐藏整个悬浮窗是两个独立操作。
 
@@ -119,15 +123,23 @@
 
 **这是原生绘制支持的有限 CSS 主题变量，不是浏览器 CSS 引擎。** 只接受一个 `:root` 声明块和下列变量；不支持选择器布局、Flexbox/Grid、动画、`@import`、`url()`、`var()` 或脚本。未知属性和非法值会报错，整份导入失败时不部分覆盖原主题。文件采用 UTF-8，大小不超过 64 KiB。
 
-现成主题：[秋日](../style-examples/autumn.css)、[深蓝灰](../style-examples/deep-blue.css)。
+现成主题：[浅秋透光](../style-examples/autumn-translucent.css)、[浅秋磨砂](../style-examples/autumn.css)、[深蓝灰](../style-examples/deep-blue.css)。
 
 ```css
 :root {
-  --backdrop: acrylic;
-  --backdrop-tint: #E5B87445;
-  --background: #EDCCA160;
-  --card-background: #FFF2D95C;
-  --text: #3F2C22;
+  --backdrop: none;
+  --backdrop-tint: #F5D89A30;
+  --background: #F7E6C9B0;
+  --background-end: #F4E0BFB0;
+  --card-background: #FFF1D870;
+  --card-background-end: #FFF1D848;
+  --task-card-background: #FFF1D866;
+  --task-row-background: #9A79431A;
+  --statistics-background: #FFF1D858;
+  --task-token-text: #30291F;
+  --divider: #9A794340;
+  --surface-highlight: #FFFDF36B;
+  --text: #30291F;
   --opacity: 1;
   --stacked-card-width: 280px;
   --usage-row-height: 36px;
@@ -143,13 +155,31 @@
 | 类别 | 支持的变量 |
 |---|---|
 | 配色 | `--background`, `--card-background`, `--border`, `--text`, `--muted-text`, `--track`, `--primary`, `--secondary`, `--warning`, `--danger` |
+| 组件配色 | `--task-card-background`, `--task-row-background`, `--statistics-background`, `--task-token-text`, `--divider` |
+| 静态材质 | `--background-end`, `--card-background-end`, `--surface-highlight` |
 | 原生玻璃 | `--backdrop`（`none` / `acrylic`）, `--backdrop-tint`（RGBA） |
 | 字体与外观 | `--font-size`, `--reset-font-size`, `--font-family`, `--corner-radius`, `--opacity`, `--scale` |
 | 布局 | `--stacked-card-width`, `--usage-row-height`, `--credits-row-height`, `--row-gap` |
 | 倒计时 | `--weekly-warning-hours`, `--credits-warning-hours`, `--weekly-countdown-color`, `--credits-countdown-color` |
 | 图片布局 | `--mascot-height`, `--mascot-max-width`, `--mascot-gap`, `--mascot-alignment` |
 
-尺寸使用 `px`；透明度和缩放使用小数；提醒阈值使用小时数；颜色使用十六进制颜色；字体名称可以加引号。图片路径与功能开关通过界面或 JSON 设置，不写入 CSS 主题。
+尺寸使用 `px`；透明度和缩放使用小数；提醒阈值使用小时数；颜色使用 `#RRGGBB` 或 `#RRGGBBAA`，透明度在最后两位；字体名称可以加引号。图片路径与功能开关通过界面或 JSON 设置，不写入 CSS 主题。
+
+新增的“组件配色”和“静态材质”变量也接受 `inherit`。旧 JSON 中缺少这些字段时会持续继承父颜色，不会复制并锁定导入时的颜色；导入部分 CSS 时，未写的设置仍按原有规则保留。需要清除已有独立配色时，显式写入 `inherit`。
+
+| 变量 | `inherit` 的来源或效果 |
+|---|---|
+| `--background-end` | 跟随 `--background`，成为纯色底板 |
+| `--card-background-end` | 跟随 `--card-background`，成为纯色额度卡片 |
+| `--task-card-background`, `--statistics-background` | 跟随 `--card-background`，直接使用其 RGBA |
+| `--task-row-background` | 跟随 `--track` |
+| `--task-token-text` | 跟随 `--text` |
+| `--divider` | 跟随 `--border` |
+| `--surface-highlight` | 极淡的白色细亮边 `#FFFFFF28`；设为 `#FFFFFF00` 可关闭 |
+
+两个 `*-end` 颜色仅绘制从上到下的静态渐变，细亮边绘制在原有表面内；没有背景截图、额外纹理位图、动态噪点或新的刷新定时器。任务区不再强加固定的卡片透明度。提醒继续使用独立倒计时文字颜色，在浅底上保留深赭／深锈红的对比度。系统磨砂不可用时的可读性回退仍然生效。
+
+示例主题使用了新增变量，需要本版程序；旧程序会按严格校验提示不支持。`--background-end` 并非模糊强度，`--surface-highlight` 也不会产生真实的背景折射。
 
 ## 构建与验证
 
