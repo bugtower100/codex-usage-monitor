@@ -14,27 +14,75 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Build
+        id: build
         shell: pwsh
         run: |
           ./scripts/verify.ps1
           ./scripts/build.ps1
 
-      - name: Verify usage refresh, authentication, scale and overlay behavior
+      # Keep independent regression suites observable after a test failure.
+      # A failed suite still fails the job and prevents publishing the build.
+      - name: Verify usage refresh
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: pwsh
-        run: |
-          ./scripts/test-usage-refresh.ps1
-          ./scripts/test-auth-recovery-regression.ps1
-          ./scripts/test-scale-migration.ps1
-          ./scripts/test-usage-panels.ps1
-          ./scripts/test-window-attachment.ps1
-          ./scripts/test-fullscreen-overlay.ps1
-          ./scripts/test-overlay-dpi.ps1
+        run: ./scripts/test-usage-refresh.ps1
+
+      - name: Verify authentication recovery
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: pwsh
+        run: ./scripts/test-auth-recovery-regression.ps1
+
+      - name: Verify scale migration
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: pwsh
+        run: ./scripts/test-scale-migration.ps1
+
+      - name: Verify usage panels
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: pwsh
+        run: ./scripts/test-usage-panels.ps1
+
+      - name: Verify customization and theme import
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: pwsh
+        run: ./scripts/test-customization.ps1 -CaptureDirectory .build/customization-previews
+
+      - name: Verify window attachment
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: pwsh
+        run: ./scripts/test-window-attachment.ps1
+
+      - name: Verify fullscreen overlay behavior
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: pwsh
+        run: ./scripts/test-fullscreen-overlay.ps1
+
+      - name: Verify overlay DPI layout
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: pwsh
+        run: ./scripts/test-overlay-dpi.ps1
+
+      - name: Verify Chinese settings, customization controls and DPI layout
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: pwsh
+        run: ./scripts/test-settings-layout.ps1 -CaptureDirectory .build/settings-previews
+
+      - name: Upload customization and settings previews
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: CodexRateMonitor-customization-previews
+          path: |
+            .build/customization-previews/
+            .build/settings-previews/
+          if-no-files-found: warn
+          retention-days: 7
 
       - name: Upload build artifact
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: CodexRateMonitor-windows
           path: artifacts/CodexRateMonitor/

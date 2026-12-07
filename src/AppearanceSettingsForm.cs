@@ -4,7 +4,9 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
 using System.Globalization;
+using System.IO;
 using System.Linq;
+using System.Text;
 using System.Windows.Forms;
 
 namespace CodexRateMonitorNative
@@ -19,6 +21,7 @@ namespace CodexRateMonitorNative
         private bool loading;
         private bool committed;
         private bool arrangingContent;
+        private bool arrangingFooter;
 
         private readonly OverlayPreviewControl preview;
         private readonly RadioButton bottomPosition;
@@ -41,6 +44,20 @@ namespace CodexRateMonitorNative
         private decimal lastScaleInput;
         private readonly NumericUpDown opacity;
         private readonly NumericUpDown cornerRadius;
+        private readonly NumericUpDown stackedCardWidth;
+        private readonly NumericUpDown usageRowHeight;
+        private readonly NumericUpDown creditsRowHeight;
+        private readonly NumericUpDown rowGap;
+        private readonly CheckBox countdownEnabled;
+        private readonly CheckBox showCountdown;
+        private readonly NumericUpDown weeklyWarningHours;
+        private readonly NumericUpDown creditsWarningHours;
+        private readonly CheckBox mascotEnabled;
+        private readonly TextBox mascotPath;
+        private readonly NumericUpDown mascotHeight;
+        private readonly NumericUpDown mascotMaxWidth;
+        private readonly NumericUpDown mascotGap;
+        private readonly ComboBox mascotAlignment;
 
         public AppearanceSettingsForm(
             MonitorSettings initial,
@@ -78,9 +95,9 @@ namespace CodexRateMonitorNative
             root.MinimumSize = new Size(640, 0);
             root.Padding = new Padding(20, 16, 20, 8);
             root.ColumnCount = 1;
-            root.RowCount = 8;
+            root.RowCount = 10;
             root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            for (int row = 0; row < 8; row++)
+            for (int row = 0; row < 10; row++)
                 root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             content.Controls.Add(root);
 
@@ -329,6 +346,23 @@ namespace CodexRateMonitorNative
                 (decimal)(StyleSettings.MaximumScale * 100), 1, 2);
             opacity = CreateNumber(50, 100, 5, 0);
             cornerRadius = CreateNumber(0, 20, 1, 0);
+            stackedCardWidth = CreateNumber(180, 640, 1, 0);
+            usageRowHeight = CreateNumber(24, 100, 1, 0);
+            creditsRowHeight = CreateNumber(22, 120, 1, 0);
+            rowGap = CreateNumber(0, 32, 1, 0);
+            weeklyWarningHours = CreateNumber(0, 168, 1, 1);
+            creditsWarningHours = CreateNumber(0, 720, 1, 1);
+            countdownEnabled = CreateCheckBox(I18n.T("CountdownEnabled"));
+            showCountdown = CreateCheckBox(I18n.T("ShowCountdown"));
+            mascotEnabled = CreateCheckBox(I18n.T("MascotEnabled"));
+            mascotPath = new TextBox { ReadOnly = true, Dock = DockStyle.Fill };
+            mascotHeight = CreateNumber(32, 320, 1, 0);
+            mascotMaxWidth = CreateNumber(32, 640, 1, 0);
+            mascotGap = CreateNumber(0, 40, 1, 0);
+            mascotAlignment = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 130 };
+            mascotAlignment.Items.AddRange(new object[] {
+                I18n.T("AlignLeft"), I18n.T("AlignCenter"), I18n.T("AlignRight") });
+            mascotAlignment.SelectedIndexChanged += ControlChanged;
 
             var typographyGroup = CreateGroup(I18n.T("Typography"));
             typographyGroup.AutoSize = true;
@@ -339,6 +373,8 @@ namespace CodexRateMonitorNative
             var colorsGroup = CreateGroup(I18n.T("Colors"));
             colorsGroup.Controls.Add(BuildColorsPanel());
             root.Controls.Add(colorsGroup, 0, 6);
+            root.Controls.Add(BuildCustomizationGroup(), 0, 7);
+            root.Controls.Add(BuildMascotGroup(), 0, 8);
 
             var hint = new Label();
             hint.Dock = DockStyle.Top;
@@ -347,14 +383,16 @@ namespace CodexRateMonitorNative
             hint.TextAlign = ContentAlignment.MiddleLeft;
             hint.ForeColor = Color.FromArgb(103, 112, 123);
             hint.Text = I18n.T("SettingsHint");
-            root.Controls.Add(hint, 0, 7);
+            root.Controls.Add(hint, 0, 9);
 
             // Keep actions visible even when the scaled content needs scrolling.
             var footer = new Panel();
             footer.Dock = DockStyle.Bottom;
             footer.Height = 66;
+            footer.MinimumSize = new Size(0, 66);
             footer.Padding = new Padding(20, 0, 20, 14);
-            footer.Controls.Add(BuildButtons());
+            var footerButtons = (Panel)BuildButtons();
+            footer.Controls.Add(footerButtons);
             Controls.Add(footer);
 
             LoadControls();
@@ -367,7 +405,57 @@ namespace CodexRateMonitorNative
             ResumeLayout(true);
             content.ClientSizeChanged += delegate { LayoutContent(content, root); };
             root.LayoutCompleted += delegate { LayoutContent(content, root); };
+            footer.ClientSizeChanged += delegate { LayoutFooter(footer, footerButtons); };
+            footerButtons.Layout += delegate { LayoutFooter(footer, footerButtons); };
+            footerButtons.VisibleChanged += delegate { LayoutFooter(footer, footerButtons); };
+            LayoutFooter(footer, footerButtons);
             LayoutContent(content, root);
+        }
+
+        private void LayoutFooter(Panel footer, Panel buttons)
+        {
+            if (arrangingFooter) return;
+            arrangingFooter = true;
+            try
+            {
+                // Own the three action buttons' bounds. FlowLayoutPanel can
+                // report a one-row preferred height after wrapping an RTL row.
+                int width = Math.Max(1, footer.ClientSize.Width - footer.Padding.Horizontal);
+                int rowRight = width - buttons.Padding.Right;
+                int rowTop = buttons.Padding.Top;
+                int rowHeight = 0;
+                bool rowHasButton = false;
+                foreach (Control button in buttons.Controls)
+                {
+                    // All three actions participate before the form is shown;
+                    // Control.Visible would inherit the hidden parent's state.
+                    Size preferred = button.GetPreferredSize(Size.Empty);
+                    Size size = new Size(Math.Max(button.MinimumSize.Width, preferred.Width),
+                        Math.Max(button.MinimumSize.Height, preferred.Height));
+                    int outerWidth = size.Width + button.Margin.Horizontal;
+                    if (rowHasButton && outerWidth > rowRight - buttons.Padding.Left)
+                    {
+                        rowTop += rowHeight;
+                        rowRight = width - buttons.Padding.Right;
+                        rowHeight = 0;
+                        rowHasButton = false;
+                    }
+                    button.Bounds = new Rectangle(rowRight - button.Margin.Right - size.Width,
+                        rowTop + button.Margin.Top, size.Width, size.Height);
+                    rowRight -= outerWidth;
+                    rowHeight = Math.Max(rowHeight, size.Height + button.Margin.Vertical);
+                    rowHasButton = true;
+                }
+                int height = Math.Max(footer.MinimumSize.Height,
+                    rowTop + rowHeight + buttons.Padding.Bottom + footer.Padding.Vertical);
+                if (footer.Height != height) footer.Height = height;
+                // This can run inside a dock-layout callback. In that case
+                // WinForms defers the child's resize after the footer grows,
+                // so synchronize the inner panel with its new client area.
+                buttons.Bounds = new Rectangle(footer.Padding.Left, footer.Padding.Top,
+                    width, Math.Max(1, footer.ClientSize.Height - footer.Padding.Vertical));
+            }
+            finally { arrangingFooter = false; }
         }
 
         private void LayoutContent(Panel content, TableLayoutPanel root)
@@ -399,6 +487,11 @@ namespace CodexRateMonitorNative
             preview.TargetDpi = dpi;
         }
 
+        public void RefreshCountdownPreview()
+        {
+            if (!IsDisposed && Visible) preview.RefreshCountdown();
+        }
+
         public void SetUsageSnapshot(RateSnapshot value)
         {
             preview.SetUsageSnapshot(value);
@@ -417,12 +510,26 @@ namespace CodexRateMonitorNative
             var footer = Controls.OfType<Panel>().Single(delegate(Panel panel) { return panel.Dock == DockStyle.Bottom; });
             var root = (TableLayoutPanel)content.Controls[0];
             MaximumSize = Size.Empty;
+            // Windows may cap a large window before ClientSize has caught up
+            // with its requested DPI-scaled size. Subtracting that cached size
+            // from Width/Height can produce a negative border. Ask WinForms
+            // for the non-client frame directly instead.
+            Size frame = SizeFromClientSize(Size.Empty);
             int preferredWidth = (int)Math.Round(820d * LayoutDpi / 96d);
-            Width = Math.Min(preferredWidth + Width - ClientSize.Width, available.Width);
+            int targetWidth = Math.Min(preferredWidth + frame.Width, available.Width);
+            Width = targetWidth;
+            // Width changes can precede the dock pass. Reflow the action row
+            // before using its height to fit the whole dialog.
+            PerformLayout();
+            LayoutFooter(footer, (Panel)footer.Controls[0]);
             LayoutContent(content, root);
-            int preferredHeight = root.Height + footer.Height + Height - ClientSize.Height;
+            int preferredHeight = root.Height + footer.Height + frame.Height;
             MaximumSize = available.Size;
-            Size = new Size(Width, Math.Min(preferredHeight, available.Height));
+            // Updating native size constraints can change the current bounds.
+            // Keep the requested width instead of reading that intermediate size.
+            Size = new Size(targetWidth, Math.Min(preferredHeight, available.Height));
+            PerformLayout();
+            LayoutFooter(footer, (Panel)footer.Controls[0]);
             Location = new Point(
                 available.Left + (available.Width - Width) / 2,
                 available.Top + (available.Height - Height) / 2);
@@ -562,6 +669,161 @@ namespace CodexRateMonitorNative
             AddField(table, column, row, labelText, control, null);
         }
 
+        private CheckBox CreateCheckBox(string label)
+        {
+            var control = new CheckBox { Text = label, AutoSize = true,
+                Margin = new Padding(4, 6, 4, 6) };
+            control.CheckedChanged += ControlChanged;
+            return control;
+        }
+
+        private TableLayoutPanel CreateCustomizationTable(int rows)
+        {
+            var table = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 4, RowCount = rows,
+                Padding = new Padding(4, 4, 4, 2) };
+            table.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 130));
+            table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+            table.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 130));
+            table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+            for (int row = 0; row < rows; row++)
+                table.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            return table;
+        }
+
+        private Control BuildCustomizationGroup()
+        {
+            var group = CreateGroup(I18n.T("LayoutCountdown"));
+            var table = CreateCustomizationTable(6);
+            AddField(table, 0, 0, I18n.T("StackedCardWidth"), stackedCardWidth);
+            AddField(table, 2, 0, I18n.T("UsageRowHeight"), usageRowHeight);
+            AddField(table, 0, 1, I18n.T("CreditsRowHeight"), creditsRowHeight);
+            AddField(table, 2, 1, I18n.T("RowGap"), rowGap);
+            table.Controls.Add(countdownEnabled, 0, 2);
+            table.SetColumnSpan(countdownEnabled, 2);
+            table.Controls.Add(showCountdown, 2, 2);
+            table.SetColumnSpan(showCountdown, 2);
+            AddField(table, 0, 3, I18n.T("WeeklyWarningHours"), weeklyWarningHours, I18n.T("HoursUnit"));
+            AddField(table, 2, 3, I18n.T("CreditsWarningHours"), creditsWarningHours, I18n.T("HoursUnit"));
+            AddColorPicker(table, 0, 4, I18n.T("WeeklyCountdownColor"), "WeeklyCountdownColor");
+            table.SetColumnSpan(table.GetControlFromPosition(0, 4), 2);
+            AddColorPicker(table, 2, 4, I18n.T("CreditsCountdownColor"), "CreditsCountdownColor");
+            table.SetColumnSpan(table.GetControlFromPosition(2, 4), 2);
+            var hint = new Label { Text = I18n.T("CountdownHint"), AutoSize = true,
+                Dock = DockStyle.Fill, ForeColor = Color.FromArgb(103, 112, 123),
+                Margin = new Padding(4, 8, 4, 4) };
+            table.Controls.Add(hint, 0, 5);
+            table.SetColumnSpan(hint, 4);
+            group.Controls.Add(table);
+            return group;
+        }
+
+        private Control BuildMascotGroup()
+        {
+            var group = CreateGroup(I18n.T("MascotTitle"));
+            var table = CreateCustomizationTable(6);
+            table.Controls.Add(mascotEnabled, 0, 0);
+            table.SetColumnSpan(mascotEnabled, 4);
+            var label = new Label { Text = I18n.T("MascotImage"), AutoSize = true,
+                TextAlign = ContentAlignment.MiddleRight, Dock = DockStyle.Fill };
+            table.Controls.Add(label, 0, 1);
+            table.Controls.Add(mascotPath, 1, 1);
+            table.SetColumnSpan(mascotPath, 3);
+            var buttons = new SettingsFlowPanel { Dock = DockStyle.Top, AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = true };
+            var choose = CreateSecondaryButton(I18n.T("ChooseImage"));
+            choose.Click += delegate { ChooseMascotImage(); };
+            buttons.Controls.Add(choose);
+            var remove = CreateSecondaryButton(I18n.T("RemoveImage"));
+            remove.Click += delegate
+            {
+                working.Mascot.Enabled = false;
+                working.Mascot.ImagePath = string.Empty;
+                MascotImageCache.Clear();
+                LoadControls();
+            };
+            buttons.Controls.Add(remove);
+            table.Controls.Add(buttons, 1, 2);
+            table.SetColumnSpan(buttons, 3);
+            AddField(table, 0, 3, I18n.T("MascotHeight"), mascotHeight);
+            AddField(table, 2, 3, I18n.T("MascotMaxWidth"), mascotMaxWidth);
+            AddField(table, 0, 4, I18n.T("MascotGap"), mascotGap);
+            AddField(table, 2, 4, I18n.T("MascotAlignment"), mascotAlignment);
+            var hint = new Label { Text = I18n.T("MascotHint"), AutoSize = true,
+                Dock = DockStyle.Fill, ForeColor = Color.FromArgb(103, 112, 123),
+                Margin = new Padding(4, 8, 4, 4) };
+            table.Controls.Add(hint, 0, 5);
+            table.SetColumnSpan(hint, 4);
+            group.Controls.Add(table);
+            return group;
+        }
+
+        private void ChooseMascotImage()
+        {
+            using (var dialog = new OpenFileDialog())
+            {
+                dialog.Filter = I18n.T("MascotFileFilter");
+                dialog.CheckFileExists = true;
+                if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                var candidate = working.Mascot.Clone();
+                candidate.Enabled = true;
+                candidate.ImagePath = dialog.FileName;
+                if (MascotImageCache.GetSize(candidate).IsEmpty)
+                {
+                    MessageBox.Show(this, I18n.T("MascotImageError"), I18n.T("MascotTitle"),
+                        MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    return;
+                }
+                working.Mascot = candidate;
+                LoadControls();
+            }
+        }
+
+        private void ImportThemeCss()
+        {
+            using (var dialog = new OpenFileDialog())
+            {
+                dialog.Filter = "CSS (*.css)|*.css";
+                dialog.CheckFileExists = true;
+                if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                try
+                {
+                    if (new FileInfo(dialog.FileName).Length > 65536)
+                        throw new FormatException(I18n.T("CssTooLarge"));
+                    string css = File.ReadAllText(dialog.FileName, new UTF8Encoding(false, true));
+                    UpdateWorking();
+                    working = ThemeCss.Import(css, working);
+                    LoadControls();
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show(this, ex.Message, I18n.T("ThemeError"),
+                        MessageBoxButtons.OK, MessageBoxIcon.Information);
+                }
+            }
+        }
+
+        private void ExportThemeCss()
+        {
+            using (var dialog = new SaveFileDialog())
+            {
+                dialog.Filter = "CSS (*.css)|*.css";
+                dialog.DefaultExt = "css";
+                dialog.FileName = "my-theme.css";
+                if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                try
+                {
+                    UpdateWorking();
+                    File.WriteAllText(dialog.FileName, ThemeCss.Export(working), new UTF8Encoding(false));
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show(this, ex.Message, I18n.T("ThemeError"),
+                        MessageBoxButtons.OK, MessageBoxIcon.Information);
+                }
+            }
+        }
+
         private Control BuildColorsPanel()
         {
             var container = new TableLayoutPanel();
@@ -632,7 +894,16 @@ namespace CodexRateMonitorNative
             presets.AutoSize = true;
             presets.AutoSizeMode = AutoSizeMode.GrowAndShrink;
             presets.FlowDirection = FlowDirection.RightToLeft;
-            presets.WrapContents = false;
+            presets.WrapContents = true;
+            var export = CreateSecondaryButton(I18n.T("ExportThemeCss"));
+            export.Click += delegate { ExportThemeCss(); };
+            presets.Controls.Add(export);
+            var import = CreateSecondaryButton(I18n.T("ImportThemeCss"));
+            import.Click += delegate { ImportThemeCss(); };
+            presets.Controls.Add(import);
+            var autumn = CreateSecondaryButton(I18n.T("AutumnPreset"));
+            autumn.Click += delegate { ApplyAutumnPreset(); };
+            presets.Controls.Add(autumn);
             var dark = CreateSecondaryButton(I18n.T("DarkPreset"));
             dark.Click += delegate { ApplyPreset(true); };
             presets.Controls.Add(dark);
@@ -676,14 +947,12 @@ namespace CodexRateMonitorNative
 
         private Control BuildButtons()
         {
-            var panel = new SettingsFlowPanel();
+            var panel = new Panel();
             panel.Dock = DockStyle.Fill;
-            panel.FlowDirection = FlowDirection.RightToLeft;
-            panel.WrapContents = false;
 
             var save = new Button();
             save.Text = I18n.T("SaveClose");
-            save.AutoSize = true;
+            save.AutoSize = false;
             save.AutoSizeMode = AutoSizeMode.GrowAndShrink;
             save.MinimumSize = new Size(75, 32);
             save.Height = 32;
@@ -703,10 +972,12 @@ namespace CodexRateMonitorNative
             panel.Controls.Add(save);
 
             var cancel = CreateSecondaryButton(I18n.T("Cancel"));
+            cancel.AutoSize = false;
             cancel.Click += delegate { Close(); };
             panel.Controls.Add(cancel);
 
             var reset = CreateSecondaryButton(I18n.T("RestoreDefault"));
+            reset.AutoSize = false;
             reset.Click += delegate
             {
                 working = new MonitorSettings();
@@ -764,6 +1035,21 @@ namespace CodexRateMonitorNative
                 lastScaleInput = scale.Value;
                 opacity.Value = ClampDecimal((decimal)(working.Style.Opacity * 100), opacity);
                 cornerRadius.Value = ClampDecimal((decimal)working.Style.CornerRadius, cornerRadius);
+                stackedCardWidth.Value = ClampDecimal((decimal)working.Layout.StackedCardWidth, stackedCardWidth);
+                usageRowHeight.Value = ClampDecimal((decimal)working.Layout.UsageRowHeight, usageRowHeight);
+                creditsRowHeight.Value = ClampDecimal((decimal)working.Layout.CreditsRowHeight, creditsRowHeight);
+                rowGap.Value = ClampDecimal((decimal)working.Layout.RowGap, rowGap);
+                countdownEnabled.Checked = working.Countdown.Enabled;
+                showCountdown.Checked = working.Countdown.ShowRemaining;
+                weeklyWarningHours.Value = ClampDecimal((decimal)working.Countdown.WeeklyWarningHours, weeklyWarningHours);
+                creditsWarningHours.Value = ClampDecimal((decimal)working.Countdown.CreditsWarningHours, creditsWarningHours);
+                mascotEnabled.Checked = working.Mascot.Enabled;
+                mascotPath.Text = working.Mascot.ImagePath;
+                mascotHeight.Value = ClampDecimal((decimal)working.Mascot.Height, mascotHeight);
+                mascotMaxWidth.Value = ClampDecimal((decimal)working.Mascot.MaxWidth, mascotMaxWidth);
+                mascotGap.Value = ClampDecimal((decimal)working.Mascot.Gap, mascotGap);
+                mascotAlignment.SelectedIndex = working.Mascot.Alignment == "left" ? 0 :
+                    working.Mascot.Alignment == "right" ? 2 : 1;
                 foreach (KeyValuePair<string, Button> item in colorButtons)
                     SetColorButton(item.Value, GetStyleColor(item.Key));
             }
@@ -847,6 +1133,20 @@ namespace CodexRateMonitorNative
             }
             working.Style.Opacity = (double)opacity.Value / 100.0;
             working.Style.CornerRadius = (double)cornerRadius.Value;
+            working.Layout.StackedCardWidth = (double)stackedCardWidth.Value;
+            working.Layout.UsageRowHeight = (double)usageRowHeight.Value;
+            working.Layout.CreditsRowHeight = (double)creditsRowHeight.Value;
+            working.Layout.RowGap = (double)rowGap.Value;
+            working.Countdown.Enabled = countdownEnabled.Checked;
+            working.Countdown.ShowRemaining = showCountdown.Checked;
+            working.Countdown.WeeklyWarningHours = (double)weeklyWarningHours.Value;
+            working.Countdown.CreditsWarningHours = (double)creditsWarningHours.Value;
+            working.Mascot.Enabled = mascotEnabled.Checked;
+            working.Mascot.Height = (double)mascotHeight.Value;
+            working.Mascot.MaxWidth = (double)mascotMaxWidth.Value;
+            working.Mascot.Gap = (double)mascotGap.Value;
+            working.Mascot.Alignment = mascotAlignment.SelectedIndex == 0 ? "left" :
+                mascotAlignment.SelectedIndex == 2 ? "right" : "center";
         }
 
         private void Preview()
@@ -901,6 +1201,8 @@ namespace CodexRateMonitorNative
                 case "Secondary": return working.Style.Secondary;
                 case "Warning": return working.Style.Warning;
                 case "Danger": return working.Style.Danger;
+                case "WeeklyCountdownColor": return working.Countdown.WeeklyColor;
+                case "CreditsCountdownColor": return working.Countdown.CreditsColor;
                 default: return "#000000";
             }
         }
@@ -919,6 +1221,8 @@ namespace CodexRateMonitorNative
                 case "Secondary": working.Style.Secondary = value; break;
                 case "Warning": working.Style.Warning = value; break;
                 case "Danger": working.Style.Danger = value; break;
+                case "WeeklyCountdownColor": working.Countdown.WeeklyColor = value; break;
+                case "CreditsCountdownColor": working.Countdown.CreditsColor = value; break;
             }
         }
 
@@ -926,16 +1230,18 @@ namespace CodexRateMonitorNative
         {
             if (dark)
             {
-                working.Style.Background = "#25262A";
-                working.Style.CardBackground = "#303137";
-                working.Style.Border = "#484A52";
-                working.Style.Text = "#F2F2F2";
-                working.Style.MutedText = "#B6B8C0";
-                working.Style.Track = "#44464E";
-                working.Style.Primary = "#6EA0FF";
-                working.Style.Secondary = "#B18AF2";
-                working.Style.Warning = "#F0B44D";
-                working.Style.Danger = "#F06A6A";
+                working.Style.Background = "#1E293B";
+                working.Style.CardBackground = "#273449";
+                working.Style.Border = "#64748B";
+                working.Style.Text = "#F1F5F9";
+                working.Style.MutedText = "#CBD5E1";
+                working.Style.Track = "#45546B";
+                working.Style.Primary = "#60A5FA";
+                working.Style.Secondary = "#B69AF7";
+                working.Style.Warning = "#F2B84B";
+                working.Style.Danger = "#EF4444";
+                working.Countdown.WeeklyColor = "#F2B84B";
+                working.Countdown.CreditsColor = "#FCA5A5";
             }
             else
             {
@@ -949,7 +1255,30 @@ namespace CodexRateMonitorNative
                 working.Style.Secondary = "#8A63D2";
                 working.Style.Warning = "#E6A23C";
                 working.Style.Danger = "#E45757";
+                working.Countdown.WeeklyColor = "#93600E";
+                working.Countdown.CreditsColor = "#80231B";
             }
+            LoadControls();
+        }
+
+        private void ApplyAutumnPreset()
+        {
+            working.Style.Background = "#F1C98E";
+            working.Style.CardBackground = "#FFF0D6";
+            working.Style.Border = "#B57C47";
+            working.Style.Text = "#533A2B";
+            working.Style.MutedText = "#79573C";
+            working.Style.Track = "#E4C59D";
+            working.Style.Primary = "#B85C2B";
+            working.Style.Secondary = "#6F783D";
+            working.Style.Warning = "#B67A12";
+            working.Style.Danger = "#B63E32";
+            working.Countdown.WeeklyColor = "#93600E";
+            working.Countdown.CreditsColor = "#80231B";
+            working.Layout.StackedCardWidth = 280;
+            working.Layout.UsageRowHeight = 36;
+            working.Layout.CreditsRowHeight = 36;
+            working.Layout.RowGap = 6;
             LoadControls();
         }
 
@@ -1054,6 +1383,7 @@ namespace CodexRateMonitorNative
     {
         private MonitorSettings settings = new MonitorSettings();
         private int targetDpi;
+        private Size lastRenderSize = Size.Empty;
         private RateSnapshot displayedSample;
         private readonly RateSnapshot sample = new RateSnapshot
         {
@@ -1115,8 +1445,23 @@ namespace CodexRateMonitorNative
 
         private void RefreshLayout()
         {
+            lastRenderSize = OverlayRenderer.GetSnapshotPixelSize(
+                settings, PreviewSnapshot, settings.ShowResetCredits, TargetDpi);
             if (Parent != null) Parent.PerformLayout();
             Invalidate();
+        }
+
+        public void RefreshCountdown()
+        {
+            Size currentSize = OverlayRenderer.GetSnapshotPixelSize(
+                settings, PreviewSnapshot, settings.ShowResetCredits, TargetDpi);
+            // Local image files can be replaced or removed while the dialog is
+            // open. Reflow only if their rendered size changes; a clock tick
+            // alone only repaints the existing preview.
+            if (currentSize != lastRenderSize)
+                RefreshLayout();
+            else
+                Invalidate();
         }
 
         public override Size GetPreferredSize(Size proposedSize)

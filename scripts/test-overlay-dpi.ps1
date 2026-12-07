@@ -150,6 +150,10 @@ internal static class OverlayDpiSmoke
         {
             object settings = Activator.CreateInstance(settingsType, true);
             Set(settings, "Language", language); Set(settings, "DisplayLines", lines);
+            // Compare complete absolute-date glyphs; countdown formatting and
+            // highlighting are separate customization behavior.
+            object countdown = Get(settings, "Countdown");
+            Set(countdown, "Enabled", false); Set(countdown, "ShowRemaining", false);
             object style = Get(settings, "Style");
             Set(style, "Text", "#FF0000"); Set(style, "MutedText", "#0000FF");
             Set(style, "FontSize", largeFonts ? 22d : 14d);
@@ -235,6 +239,9 @@ internal static class OverlayDpiSmoke
             Set(settings, "Language", language);
             Set(settings, "DisplayLines", lines);
             Set(settings, "OverlayMode", "desktop");
+            // Hold date content and colors constant while measuring font size.
+            object countdown = Get(settings, "Countdown");
+            Set(countdown, "Enabled", false); Set(countdown, "ShowRemaining", false);
             object style = Get(settings, "Style");
             Set(style, "Text", "#FF0000");
             Set(style, "MutedText", "#0000FF");

@@ -84,6 +84,7 @@ namespace CodexRateMonitorNative
         private string accountFingerprint;
         private IntPtr desktopWindow;
         private double nextWindowCheck;
+        private double nextLocalRedraw;
         private double nextStartAttempt;
         private double authProbeNotBefore;
 
@@ -235,6 +236,15 @@ namespace CodexRateMonitorNative
             }
 
             double now = NowSeconds;
+            // Countdown colors and image changes are local rendering only;
+            // quota polling keeps its independent existing schedule.
+            if (now >= nextLocalRedraw)
+            {
+                nextLocalRedraw = now + 1;
+                if (overlay != null) overlay.RefreshCountdown();
+                if (appearanceForm != null && !appearanceForm.IsDisposed)
+                    appearanceForm.RefreshCountdownPreview();
+            }
             // Process discovery is cached; each tick only checks native window state.
             if (now >= nextWindowCheck)
             {
@@ -1061,6 +1071,7 @@ namespace CodexRateMonitorNative
             }
 
             MonitorSettings original = settings.Clone();
+            Point originalLocation = overlay.Location;
             appearanceForm = new AppearanceSettingsForm(
                 settings.Clone(),
                 delegate(MonitorSettings preview)
@@ -1083,6 +1094,7 @@ namespace CodexRateMonitorNative
                 delegate
                 {
                     overlay.ApplySettings(original);
+                    overlay.RestorePreviewLocation(originalLocation);
                 });
             appearanceForm.FormClosed += delegate { appearanceForm = null; };
             appearanceForm.SetUsageSnapshot(lastSnapshot);
@@ -1161,6 +1173,7 @@ namespace CodexRateMonitorNative
             appServer.Dispose();
             overlay.Close();
             overlay.Dispose();
+            MascotImageCache.Clear();
         }
     }
 
@@ -1662,6 +1675,20 @@ namespace CodexRateMonitorNative
                 Capture = false;
                 SaveDesktopLocation();
             }
+        }
+
+        public void RefreshCountdown()
+        {
+            if (!IsHandleCreated || IsDisposed || !NativeMethods.IsWindowVisible(Handle))
+                return;
+            UpdateOverlayLayout();
+            RefreshSurface();
+        }
+
+        public void RestorePreviewLocation(Point location)
+        {
+            if (overlayMode == "desktop" && !IsDisposed)
+                Location = ClampLocationToScreen(location);
         }
 
         private void RefreshSurface()
@@ -2948,6 +2975,9 @@ namespace CodexRateMonitorNative
         public bool DiagnosticsEnabled { get; set; }
         public int DiagnosticRetentionDays { get; set; }
         public StyleSettings Style { get; set; }
+        public OverlayLayoutSettings Layout { get; set; }
+        public CountdownSettings Countdown { get; set; }
+        public MascotSettings Mascot { get; set; }
 
         // "attach" follows the ChatGPT/Codex window; "desktop" floats on the
         // Windows desktop and is always topmost (covers the taskbar).
@@ -2977,6 +3007,9 @@ namespace CodexRateMonitorNative
             DiagnosticsEnabled = false;
             DiagnosticRetentionDays = 7;
             Style = new StyleSettings();
+            Layout = new OverlayLayoutSettings();
+            Countdown = new CountdownSettings();
+            Mascot = new MascotSettings();
             OverlayMode = "desktop";
             ShowResetCredits = true;
             ResetCreditsSeconds = 900;
@@ -3064,6 +3097,9 @@ namespace CodexRateMonitorNative
             clone.DiagnosticsEnabled = DiagnosticsEnabled;
             clone.DiagnosticRetentionDays = DiagnosticRetentionDays;
             clone.Style = Style == null ? new StyleSettings() : Style.Clone();
+            clone.Layout = Layout == null ? new OverlayLayoutSettings() : Layout.Clone();
+            clone.Countdown = Countdown == null ? new CountdownSettings() : Countdown.Clone();
+            clone.Mascot = Mascot == null ? new MascotSettings() : Mascot.Clone();
             clone.OverlayMode = OverlayMode;
             clone.DesktopX = DesktopX;
             clone.DesktopY = DesktopY;
@@ -3102,6 +3138,12 @@ namespace CodexRateMonitorNative
             if (Style == null)
                 Style = new StyleSettings();
             Style.Normalize();
+            if (Layout == null) Layout = new OverlayLayoutSettings();
+            if (Countdown == null) Countdown = new CountdownSettings();
+            if (Mascot == null) Mascot = new MascotSettings();
+            Layout.Normalize();
+            Countdown.Normalize();
+            Mascot.Normalize();
         }
     }
 

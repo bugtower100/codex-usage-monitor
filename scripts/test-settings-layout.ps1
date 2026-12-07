@@ -99,7 +99,7 @@ internal static class SettingsLayoutSmoke
         {
             return control.Visible && (control is Label || control is Button ||
                 control is RadioButton || control is CheckBox || control is ComboBox ||
-                control is NumericUpDown);
+                control is NumericUpDown || control is TextBox);
         }).ToArray();
         foreach (Control control in leaves)
         {
@@ -180,6 +180,18 @@ internal static class SettingsLayoutSmoke
             before = previews;
             usagePanels.SelectedIndex = 2;
             Check(previews > before, "weekly selection stopped live preview");
+            var creditsHeight = (NumericUpDown)formType.GetField("creditsRowHeight", PrivateInstance).GetValue(form);
+            before = previews;
+            creditsHeight.Value = 60;
+            Check(previews > before, "credit row height stopped live preview");
+            var weeklyHours = (NumericUpDown)formType.GetField("weeklyWarningHours", PrivateInstance).GetValue(form);
+            weeklyHours.Value = 7.5m;
+            var mascotHeight = (NumericUpDown)formType.GetField("mascotHeight", PrivateInstance).GetValue(form);
+            mascotHeight.Value = 96;
+            var mascotAlignment = (ComboBox)formType.GetField("mascotAlignment", PrivateInstance).GetValue(form);
+            mascotAlignment.SelectedIndex = 2;
+            var countdownEnabled = (CheckBox)formType.GetField("countdownEnabled", PrivateInstance).GetValue(form);
+            countdownEnabled.Checked = false;
             string saveText = (string)i18n.GetMethod("T").Invoke(null, new object[] { "SaveClose" });
             Descendants(form).OfType<Button>().Single(delegate(Button button) { return button.Text == saveText; }).PerformClick();
             Check(saves == 1 && cancels == 0, "save did not commit exactly once");
@@ -188,6 +200,17 @@ internal static class SettingsLayoutSmoke
             object style = typeof(T).GetProperty("Style").GetValue(saved, null);
             Check(Math.Abs((double)style.GetType().GetProperty("Scale").GetValue(style, null) - 1.1) < 0.001,
                 "save lost the edited input");
+            object layout = typeof(T).GetProperty("Layout").GetValue(saved, null);
+            object countdown = typeof(T).GetProperty("Countdown").GetValue(saved, null);
+            object mascot = typeof(T).GetProperty("Mascot").GetValue(saved, null);
+            Check((double)layout.GetType().GetProperty("CreditsRowHeight").GetValue(layout, null) == 60,
+                "save lost the edited credit height");
+            Check((double)countdown.GetType().GetProperty("WeeklyWarningHours").GetValue(countdown, null) == 7.5 &&
+                !(bool)countdown.GetType().GetProperty("Enabled").GetValue(countdown, null),
+                "save lost warning threshold or enabled state");
+            Check((double)mascot.GetType().GetProperty("Height").GetValue(mascot, null) == 96 &&
+                (string)mascot.GetType().GetProperty("Alignment").GetValue(mascot, null) == "right",
+                "save lost image dimensions or alignment");
         }
         using (var form = (Form)Activator.CreateInstance(formType,
             new object[] { settings, preview, save, cancel }))
@@ -241,6 +264,12 @@ internal static class SettingsLayoutSmoke
                 }
                 SimulateDpi(form, dpi);
                 formType.GetMethod("SetPreviewDpi").Invoke(form, new object[] { dpi });
+                foreach (string key in new[] { "LayoutCountdown", "MascotTitle", "ImportThemeCss", "ExportThemeCss" })
+                {
+                    string translated = (string)i18n.GetMethod("T").Invoke(null, new object[] { key });
+                    Check(Descendants(form).Any(delegate(Control control) { return control.Text == translated; }),
+                        language + ": missing translated customization control " + key);
+                }
                 var usagePanels = (ComboBox)formType.GetField("usagePanels", PrivateInstance).GetValue(form);
                 foreach (string option in usagePanels.Items)
                 {
@@ -252,6 +281,9 @@ internal static class SettingsLayoutSmoke
                 try { VerifyContent(form); }
                 catch (Exception ex)
                 {
+                    if (!string.IsNullOrEmpty(captures))
+                        Capture(form, form.Controls.OfType<Panel>().Single(delegate(Panel panel) { return panel.AutoScroll; }),
+                            Path.Combine(captures, "failure-" + language + "-" + dpi + "-" + mode + ".png"));
                     throw new Exception(language + " / " + dpi + " DPI / " + mode + ": " + ex.Message);
                 }
                 Panel content = form.Controls.OfType<Panel>().Single(delegate(Panel panel) { return panel.AutoScroll; });
@@ -262,26 +294,49 @@ internal static class SettingsLayoutSmoke
                     new Rectangle(-1366, 40, 1366, 680)
                 })
                 {
-                    fit.Invoke(form, new object[] { workArea });
-                    Check(workArea.Contains(form.Bounds), "window extends outside the working area");
-                    Check(form.ClientRectangle.Contains(footer.Bounds), "footer is outside the window");
-                    VerifyContent(form);
-                    Control lastInput = (Control)formType.GetField("cornerRadius", PrivateInstance).GetValue(form);
-                    content.ScrollControlIntoView(lastInput);
-                    Rectangle inputBounds = content.RectangleToClient(lastInput.RectangleToScreen(lastInput.ClientRectangle));
-                    Check(content.ClientRectangle.Contains(inputBounds), "last input cannot be reached by scrolling");
-                    Check(form.ClientRectangle.Contains(footer.Bounds), "scrolling moved the footer");
-                    foreach (Control input in Descendants(content).Where(delegate(Control control)
+                    try
                     {
-                        return control.Visible && (control is Button || control is RadioButton ||
-                            control is CheckBox || control is ComboBox || control is NumericUpDown);
-                    }))
-                    {
-                        content.ScrollControlIntoView(input);
-                        Rectangle bounds = content.RectangleToClient(input.RectangleToScreen(input.ClientRectangle));
-                        Check(content.ClientRectangle.Contains(bounds), "control cannot be reached by scrolling: " + input.Text);
+                        fit.Invoke(form, new object[] { workArea });
+                        Check(workArea.Contains(form.Bounds), "window extends outside the working area");
+                        Check(form.ClientRectangle.Contains(footer.Bounds), "footer is outside the window");
+                        VerifyContent(form);
+                        Control lastInput = (Control)formType.GetField("mascotAlignment", PrivateInstance).GetValue(form);
+                        content.ScrollControlIntoView(lastInput);
+                        Rectangle inputBounds = content.RectangleToClient(lastInput.RectangleToScreen(lastInput.ClientRectangle));
+                        Check(content.ClientRectangle.Contains(inputBounds), "last input cannot be reached by scrolling");
+                        Check(form.ClientRectangle.Contains(footer.Bounds), "scrolling moved the footer");
+                        foreach (Control input in Descendants(content).Where(delegate(Control control)
+                        {
+                            return control.Visible && (control is Button || control is RadioButton ||
+                                control is CheckBox || control is ComboBox || control is NumericUpDown);
+                        }))
+                        {
+                            content.ScrollControlIntoView(input);
+                            Rectangle bounds = content.RectangleToClient(input.RectangleToScreen(input.ClientRectangle));
+                            Check(content.ClientRectangle.Contains(bounds), "control cannot be reached by scrolling: " + input.Text);
+                        }
+                        content.AutoScrollPosition = Point.Empty;
                     }
-                    content.AutoScrollPosition = Point.Empty;
+                    catch (Exception ex)
+                    {
+                        string context = language + " / " + dpi + " DPI / " + mode +
+                            " / work area " + workArea + " / fitted window " + form.Bounds +
+                            " / client " + form.ClientRectangle + " / footer " + footer.Bounds;
+                        if (!string.IsNullOrEmpty(captures))
+                        {
+                            try
+                            {
+                                Capture(form, content, Path.Combine(captures,
+                                    "failure-fit-" + language + "-" + dpi + "-" + mode + "-" +
+                                    workArea.Width + "x" + workArea.Height + ".png"));
+                            }
+                            catch (Exception captureError)
+                            {
+                                Console.WriteLine("Diagnostic capture failed: " + captureError.Message);
+                            }
+                        }
+                        throw new Exception(context + ": " + ex.Message, ex);
+                    }
                 }
                 if (dpi == 192 && mode == "attach" && !string.IsNullOrEmpty(captures))
                 {

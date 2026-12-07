@@ -107,13 +107,14 @@ namespace CodexRateMonitorNative
         private RateSnapshot snapshot;
         private ResetCreditsInfo resetCredits;
         private string status;
+        private OverlayLayout layout;
+        private CountdownSettings countdown;
+        private DateTimeOffset now;
 
         public static Size GetLogicalSize(MonitorSettings settings, bool credits)
         {
-            return settings.DisplayLines == "2"
-                ? new Size(DrawingHelpers.BottomRightWidth, credits
-                    ? DrawingHelpers.BottomRightHeightWithCredits : DrawingHelpers.BottomRightHeight)
-                : new Size(credits ? DrawingHelpers.TopWidthWithCredits : 470, 40);
+            return OverlayLayout.Create(settings, 2, credits,
+                MascotImageCache.GetSize(settings.Mascot)).TotalSize;
         }
 
         public static float GetScale(MonitorSettings settings, int dpi)
@@ -132,10 +133,8 @@ namespace CodexRateMonitorNative
         private static Size GetSnapshotLogicalSize(MonitorSettings settings, RateSnapshot snapshot, bool credits)
         {
             int count = UsagePanelTools.GetWindowCount(settings, snapshot);
-            if (count == 2) return GetLogicalSize(settings, credits);
-            return settings.DisplayLines == "2"
-                ? new Size(DrawingHelpers.BottomRightWidth, credits ? 67 : 39)
-                : new Size(credits ? 470 : 238, 40);
+            return OverlayLayout.Create(settings, count, credits,
+                MascotImageCache.GetSize(settings.Mascot)).TotalSize;
         }
 
         public static Size GetSnapshotPixelSize(MonitorSettings settings, RateSnapshot snapshot, bool credits, int dpi)
@@ -148,15 +147,17 @@ namespace CodexRateMonitorNative
         public static Bitmap CreateBitmap(MonitorSettings settings, RateSnapshot snapshot,
             ResetCreditsInfo credits, string status, int dpi)
         {
-            bool showCredits = settings.ShowResetCredits && credits != null && credits.AvailableCount > 0;
-            Size size = GetSnapshotPixelSize(settings, snapshot, showCredits, dpi);
+            OverlayRenderer renderer = CreateRenderer(settings, snapshot, credits, status);
+            float scale = GetScale(settings, dpi);
+            Size size = new Size((int)Math.Round(renderer.layout.TotalSize.Width * scale),
+                (int)Math.Round(renderer.layout.TotalSize.Height * scale));
             var bitmap = new Bitmap(size.Width, size.Height, PixelFormat.Format32bppPArgb);
             try
             {
                 using (Graphics graphics = Graphics.FromImage(bitmap))
                 {
                     graphics.Clear(Color.Transparent);
-                    Paint(graphics, settings, snapshot, credits, status, dpi);
+                    renderer.PaintTo(graphics, dpi);
                 }
                 return bitmap;
             }
@@ -171,13 +172,29 @@ namespace CodexRateMonitorNative
         public static void Paint(Graphics graphics, MonitorSettings settings,
             RateSnapshot snapshot, ResetCreditsInfo credits, string status, int dpi)
         {
+            CreateRenderer(settings, snapshot, credits, status).PaintTo(graphics, dpi);
+        }
+
+        private static OverlayRenderer CreateRenderer(MonitorSettings settings, RateSnapshot snapshot,
+            ResetCreditsInfo credits, string status)
+        {
             var renderer = new OverlayRenderer();
             renderer.settings = settings;
             renderer.snapshot = snapshot;
             renderer.resetCredits = credits;
             renderer.status = status;
+            renderer.countdown = settings.Countdown ?? new CountdownSettings();
+            renderer.now = DateTimeOffset.Now;
+            renderer.layout = OverlayLayout.Create(settings,
+                UsagePanelTools.GetWindowCount(settings, snapshot), renderer.ShowCreditsBadge,
+                MascotImageCache.GetSize(settings.Mascot));
+            return renderer;
+        }
+
+        private void PaintTo(Graphics graphics, int dpi)
+        {
             GraphicsState state = graphics.Save();
-            try { renderer.Draw(graphics, dpi); }
+            try { Draw(graphics, dpi); }
             finally { graphics.Restore(state); }
         }
 
@@ -190,12 +207,13 @@ namespace CodexRateMonitorNative
             float scale = GetScale(settings, dpi);
             g.ScaleTransform(scale, scale);
 
-            Size logical = GetSnapshotLogicalSize(settings, snapshot, ShowCreditsBadge);
-            float areaW = logical.Width;
-            float areaH = logical.Height;
-            float cardW = areaW;
-            float cardH = areaH;
             float radius = (float)settings.Style.CornerRadius;
+            RectangleF panel = layout.PanelBounds;
+
+            // The header remains transparent around the local image. Only the
+            // panel below it receives the configured outer background.
+            if (layout.HasMascot)
+                MascotImageCache.Draw(g, layout.MascotBounds, settings.Mascot);
 
             Color outer = ColorTools.Parse(settings.Style.Background);
             Color border = ColorTools.Parse(settings.Style.Border);
@@ -207,20 +225,18 @@ namespace CodexRateMonitorNative
             using (var outerBrush = new SolidBrush(outer))
             using (var borderPen = new Pen(border, 1f))
             using (GraphicsPath outerPath = DrawingHelpers.RoundRect(
-                new RectangleF(0.5f, 0.5f, cardW - 1f, cardH - 1f),
+                new RectangleF(panel.X + 0.5f, panel.Y + 0.5f,
+                    panel.Width - 1f, panel.Height - 1f),
                 radius))
             {
                 g.FillPath(outerBrush, outerPath);
                 g.DrawPath(borderPen, outerPath);
             }
 
-            bool stacked = settings.DisplayLines == "2";
             int visible = UsagePanelTools.GetVisibleWindows(settings, snapshot);
-            int count = UsagePanelTools.GetWindowCount(settings, snapshot);
             if (snapshot == null)
             {
-                DrawStatusCard(g, stacked ? new RectangleF(3, 3, 246, count * 39 - 6)
-                    : new RectangleF(5, 5, count * 232 - 4, 30), card, muted);
+                DrawStatusCard(g, layout.StatusBounds, card, muted);
             }
             else
             {
@@ -228,15 +244,12 @@ namespace CodexRateMonitorNative
                 for (int index = 0; index < 2; index++)
                 {
                     if ((visible & (1 << index)) == 0) continue;
-                    RectangleF bounds = stacked ? new RectangleF(3, 3 + slot * 39, 246, 33)
-                        : new RectangleF(5 + slot * 232, 5, 228, 30);
-                    DrawCard(g, bounds, index == 0, card, text, muted, track);
+                    DrawCard(g, layout.UsageBounds[slot], index == 0, card, text, muted, track);
                     slot++;
                 }
             }
             if (ShowCreditsBadge)
-                DrawCreditsCard(g, stacked ? new RectangleF(3, 3 + count * 39, 246, 22)
-                    : new RectangleF(5 + count * 232, 5, 228, 30), card, text, muted, track);
+                DrawCreditsCard(g, layout.CreditsBounds, card, text, muted, track);
         }
 
         private void DrawStatusCard(Graphics g, RectangleF bounds, Color card, Color text)
@@ -284,6 +297,12 @@ namespace CodexRateMonitorNative
                 ? I18n.Translate(UsagePanelTools.GetConfirmedWindows(snapshot).HasValue
                     ? "UsageNotProvided" : "UsageLoading", settings.Language)
                 : FormatReset(usage.ResetsAt);
+            DateTimeOffset deadline;
+            if (!primary && countdown.ShowRemaining &&
+                CountdownDisplay.TryGetWeeklyDeadline(usage, out deadline))
+                reset = CountdownDisplay.FormatRemaining(deadline, now, settings.Language);
+            Color deadlineColor = primary ? muted :
+                CountdownDisplay.ForWeekly(usage, countdown, muted, now);
 
             FontFamily family;
             try
@@ -301,7 +320,7 @@ namespace CodexRateMonitorNative
             using (var mainFont = new Font(family, mainFontSize, FontStyle.Bold, GraphicsUnit.Pixel))
             using (var resetFont = new Font(family, resetFontSize, FontStyle.Regular, GraphicsUnit.Pixel))
             using (var textBrush = new SolidBrush(text))
-            using (var mutedBrush = new SolidBrush(muted))
+            using (var mutedBrush = new SolidBrush(deadlineColor))
             {
                 DrawingHelpers.DrawUsageText(
                     g, bounds, label, percent, reset,
@@ -334,7 +353,8 @@ namespace CodexRateMonitorNative
         // never redeems credits). Shows the available count, the earliest
         // expiry among available credits, and a thin lifetime bar that follows
         // the selected remaining/used display mode and percentage colors.
-        // Text keeps its normal palette; expiry within 3 days tints the card.
+        // Deadline text has its own warning color; expiry within 3 days still
+        // tints the card independently of that text warning.
         private void DrawCreditsCard(
             Graphics g,
             RectangleF bounds,
@@ -350,9 +370,9 @@ namespace CodexRateMonitorNative
             float cardRadius = Math.Max(0, (float)settings.Style.CornerRadius - 3f);
 
             // Card urgency uses absolute time independently of the lifetime bar.
-            double daysLeft = info.EarliestExpiry.HasValue
-                ? (info.EarliestExpiry.Value - DateTime.Now).TotalDays
-                : 99d;
+            DateTimeOffset expiryDeadline;
+            bool hasExpiry = CountdownDisplay.TryGetCreditsDeadline(info.EarliestExpiry, out expiryDeadline);
+            double daysLeft = hasExpiry ? (expiryDeadline - now).TotalDays : 99d;
             Color cardFill = card;
             if (daysLeft <= 3d)
             {
@@ -373,6 +393,13 @@ namespace CodexRateMonitorNative
             string expiry = string.Format(CultureInfo.InvariantCulture,
                 I18n.Translate("CreditsExpire", settings.Language),
                 info.FormatEarliestExpiry());
+            if (countdown.ShowRemaining && hasExpiry)
+            {
+                string remaining = CountdownDisplay.FormatRemaining(expiryDeadline, now, settings.Language);
+                expiry = expiryDeadline <= now ? remaining : string.Format(CultureInfo.InvariantCulture,
+                    I18n.Translate("CreditsExpire", settings.Language), remaining);
+            }
+            Color deadlineColor = CountdownDisplay.ForCredits(info.EarliestExpiry, countdown, muted, now);
 
             FontFamily family;
             try
@@ -390,7 +417,7 @@ namespace CodexRateMonitorNative
             using (var mainFont = new Font(family, mainFontSize, FontStyle.Bold, GraphicsUnit.Pixel))
             using (var smallFont = new Font(family, resetFontSize, FontStyle.Regular, GraphicsUnit.Pixel))
             using (var textBrush = new SolidBrush(text))
-            using (var expiryBrush = new SolidBrush(muted))
+            using (var expiryBrush = new SolidBrush(deadlineColor))
             {
                 DrawingHelpers.DrawCreditsText(
                     g, bounds, count, expiry, mainFont, smallFont, textBrush, expiryBrush);
@@ -399,10 +426,16 @@ namespace CodexRateMonitorNative
             RectangleF trackRect = new RectangleF(bounds.X + 7, bounds.Bottom - 4, bounds.Width - 14, 2);
             using (var trackBrush = new SolidBrush(track))
                 g.FillRectangle(trackBrush, trackRect);
-            bool knownLifetime = info.EarliestGranted.HasValue && info.EarliestExpiry.HasValue &&
-                info.EarliestExpiry.Value > info.EarliestGranted.Value;
+            DateTimeOffset grantedAt = default(DateTimeOffset);
+            bool knownLifetime = hasExpiry &&
+                CountdownDisplay.TryGetCreditsDeadline(info.EarliestGranted, out grantedAt) &&
+                expiryDeadline > grantedAt;
+            double elapsedFraction = knownLifetime
+                ? Math.Max(0d, Math.Min(1d, (now - grantedAt).TotalSeconds /
+                    (expiryDeadline - grantedAt).TotalSeconds))
+                : 0d;
             double fraction = knownLifetime
-                ? UsageDisplayTools.GetDisplayedPercent(info.ElapsedFraction() * 100d, settings.UsageDisplay) / 100d
+                ? UsageDisplayTools.GetDisplayedPercent(elapsedFraction * 100d, settings.UsageDisplay) / 100d
                 : 0d;
             if (fraction > 0d)
             {
@@ -423,8 +456,12 @@ namespace CodexRateMonitorNative
         {
             if (!unixSeconds.HasValue)
                 return "--";
-            DateTime local = DateTimeOffset.FromUnixTimeSeconds(unixSeconds.Value).LocalDateTime;
-            return I18n.FormatDate(local, settings.Language);
+            try
+            {
+                DateTime local = DateTimeOffset.FromUnixTimeSeconds(unixSeconds.Value).LocalDateTime;
+                return I18n.FormatDate(local, settings.Language);
+            }
+            catch (ArgumentOutOfRangeException) { return "--"; }
         }
     }
 

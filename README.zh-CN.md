@@ -4,6 +4,8 @@
 
 # Codex 用量监视器（Windows）
 
+> **定制分支**：支持独立重置券行高、周额度 8 小时 / 重置券 24 小时的时间变色提醒、顶部图片，以及有限 CSS 主题变量导入/导出。使用方法和开发构建下载见[定制说明](docs/customization.zh-CN.md)。基于 [D1NOOO/codex-usage-monitor](https://github.com/D1NOOO/codex-usage-monitor) v0.3.3，保留原 MIT 许可。
+
 **简体中文** · [繁體中文](README.zh-TW.md) · [English](README.md)
 
 轻量 Windows 托盘工具，显示 Codex 额度、重置时间与重置券，支持桌面悬浮和窗口吸附。

@@ -32,12 +32,12 @@ foreach ($document in $documentationFiles) {
 }
 
 $textExtensions = @(
-    '.cs', '.ps1', '.md', '.json', '.yml', '.yaml', '.txt',
+    '.cs', '.ps1', '.md', '.json', '.css', '.yml', '.yaml', '.txt',
     '.gitignore', '.gitattributes', '.editorconfig'
 )
 $textFiles = Get-ChildItem -LiteralPath $repoRoot -Recurse -File |
     Where-Object {
-        $_.FullName -notmatch '\\(\.git|artifacts|\.build)\\' -and
+        $_.FullName -notmatch '[\\/](\.git|artifacts|\.build)[\\/]' -and
         $_.Extension -in $textExtensions
     }
 
@@ -85,11 +85,8 @@ if ($badCounts.Count -gt 0) {
     throw 'Every localization key must exist exactly once in zh-CN, zh-TW, and en.'
 }
 
-$source = (Get-Content -Raw -LiteralPath (Join-Path $repoRoot 'src\CodexRateMonitor.cs')) +
-    (Get-Content -Raw -LiteralPath (Join-Path $repoRoot 'src\AppearanceSettingsForm.cs')) +
-    (Get-Content -Raw -LiteralPath (Join-Path $repoRoot 'src\OverlayRenderer.cs')) +
-    (Get-Content -Raw -LiteralPath (Join-Path $repoRoot 'src\UpdateChecker.cs')) +
-    (Get-Content -Raw -LiteralPath (Join-Path $repoRoot 'src\UpdateForm.cs'))
+$source = (Get-ChildItem -LiteralPath (Join-Path $repoRoot 'src') -Filter '*.cs' -File |
+    ForEach-Object { Get-Content -Raw -LiteralPath $_.FullName }) -join "`n"
 $usedKeys = [regex]::Matches($source, 'I18n\.(?:T|F|Translate)\("([A-Za-z0-9]+)"') |
     ForEach-Object { $_.Groups[1].Value } |
     Sort-Object -Unique
@@ -98,20 +95,20 @@ if ($missing.Count -gt 0) {
     throw "Missing localization keys: $($missing -join ', ')"
 }
 
-$tokens = $null
-$parseErrors = $null
-[Management.Automation.Language.Parser]::ParseFile(
-    (Join-Path $repoRoot 'scripts\build.ps1'),
-    [ref]$tokens,
-    [ref]$parseErrors
-) | Out-Null
-if ($parseErrors.Count -gt 0) {
-    $parseErrors | Format-List
-    throw 'scripts/build.ps1 has syntax errors.'
+foreach ($script in Get-ChildItem -LiteralPath (Join-Path $repoRoot 'scripts') -Filter '*.ps1' -File) {
+    $tokens = $null
+    $parseErrors = $null
+    [Management.Automation.Language.Parser]::ParseFile(
+        $script.FullName, [ref]$tokens, [ref]$parseErrors
+    ) | Out-Null
+    if ($parseErrors.Count -gt 0) {
+        $parseErrors | Format-List
+        throw "PowerShell syntax errors: $($script.Name)"
+    }
 }
 
 Get-ChildItem -LiteralPath $repoRoot -Recurse -Filter '*.json' |
-    Where-Object { $_.FullName -notmatch '\\(artifacts|\.build)\\' } |
+    Where-Object { $_.FullName -notmatch '[\\/](\.git|artifacts|\.build)[\\/]' } |
     ForEach-Object {
         Get-Content -Raw -Encoding UTF8 -LiteralPath $_.FullName | ConvertFrom-Json | Out-Null
     }

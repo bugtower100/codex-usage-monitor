@@ -266,6 +266,10 @@ internal static class UsagePanelsRegression
         {
             object settings = Settings(language, lines);
             Set(settings, "ShowResetCredits", true);
+            // This matrix isolates lifetime bars and the original date/text
+            // palette; countdown highlighting is verified separately below.
+            object countdown = Get(settings, "Countdown");
+            Set(countdown, "Enabled", false); Set(countdown, "ShowRemaining", false);
             // Render at integral physical scales so the test can count filled
             // pixels along the production bar without antialiasing ambiguity.
             object style = Get(settings, "Style"); Set(style, "Scale", 1d / .85d);
@@ -321,6 +325,57 @@ internal static class UsagePanelsRegression
             }
         }
     }
+    private static void CreditCountdownColors(string captures)
+    {
+        foreach (string lines in new string[] { "1", "2" })
+        {
+            object settings = Settings("en", lines);
+            Set(settings, "ShowResetCredits", true);
+            object style = Get(settings, "Style");
+            Set(style, "Scale", 1d / .85d);
+            Set(style, "Text", "#FF0000"); Set(style, "MutedText", "#0000FF");
+            object countdown = Get(settings, "Countdown");
+            Set(countdown, "Enabled", false);
+            // Keep the same date string while toggling only its warning color.
+            Set(countdown, "ShowRemaining", false);
+            Set(countdown, "CreditsWarningHours", 24d); Set(countdown, "CreditsColor", "#00FF00");
+            object credits = Activator.CreateInstance(assembly.GetType("CodexRateMonitorNative.ResetCreditsInfo", true), true);
+            Set(credits, "AvailableCount", 2);
+            Set(credits, "EarliestExpiry", DateTime.Now.AddHours(12));
+            Set(credits, "EarliestGranted", null);
+            object snapshot = Snapshot(3, true);
+            using (Bitmap normal = Render(settings, snapshot, credits, 192))
+            {
+                Set(countdown, "Enabled", true);
+                using (Bitmap highlighted = Render(settings, snapshot, credits, 192))
+                {
+                    Check(normal.Size == highlighted.Size, "Countdown highlighting changed credit geometry: " + lines);
+                    int cardTop = lines == "1" ? 5 : 81;
+                    int trackX = lines == "1" ? 476 : 10;
+                    int trackY = lines == "1" ? 31 : 99;
+                    int trackWidth = lines == "1" ? 214 : 232;
+                    int mainPixels = 0, timePixels = 0, mutedAfter = 0;
+                    bool mainUnchanged = true, timeRecolored = true;
+                    for (int y = cardTop * 2; y < (trackY - 2) * 2; y++)
+                    for (int x = trackX * 2; x < (trackX + trackWidth) * 2; x++)
+                    {
+                        int before = normal.GetPixel(x, y).ToArgb();
+                        int after = highlighted.GetPixel(x, y).ToArgb();
+                        if (before == Color.Red.ToArgb()) mainPixels++;
+                        if (before == Color.Blue.ToArgb()) timePixels++;
+                        if (after == Color.Blue.ToArgb()) mutedAfter++;
+                        mainUnchanged &= (before == Color.Red.ToArgb()) == (after == Color.Red.ToArgb());
+                        timeRecolored &= (before == Color.Blue.ToArgb()) == (after == Color.Lime.ToArgb());
+                    }
+                    Check(mainPixels > 0 && mainUnchanged, "Countdown highlighting changed credit count text: " + lines);
+                    Check(timePixels > 0 && timeRecolored && mutedAfter == 0,
+                        "Countdown highlighting must recolor only the expiry text: " + lines);
+                    if (!string.IsNullOrEmpty(captures))
+                        highlighted.Save(Path.Combine(captures, "credits-countdown-highlight-" + lines + ".png"));
+                }
+            }
+        }
+    }
     private static void AttachmentAnchors()
     {
         object settings = Settings("en", "2");
@@ -365,7 +420,7 @@ internal static class UsagePanelsRegression
             overlayType = assembly.GetType("CodexRateMonitorNative.OverlayForm", true);
             string captures = args.Length > 1 ? args[1] : "";
             if (!string.IsNullOrEmpty(captures)) Directory.CreateDirectory(captures);
-            SettingsAndControls(); StateTransitions(); GeometryAndPreview(captures); CreditProgress(captures); AttachmentAnchors();
+            SettingsAndControls(); StateTransitions(); GeometryAndPreview(captures); CreditProgress(captures); CreditCountdownColors(captures); AttachmentAnchors();
             Console.WriteLine("PASS " + checks + " usage-panel assertions: full/partial reads, errors, account changes, tray output, 3 languages, rows, credits, DPI/scale, previews and corner defaults/anchors.");
         }
         catch (Exception error)
