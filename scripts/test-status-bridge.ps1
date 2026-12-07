@@ -251,6 +251,23 @@ internal static class BridgeRegression
         try { process.WaitForExit(2000); } catch { }
     }
 
+    private static Process WaitFixtureProcess(string marker)
+    {
+        var timer = Stopwatch.StartNew();
+        while (timer.ElapsedMilliseconds < 3000)
+        {
+            try
+            {
+                int id;
+                if (File.Exists(marker) && int.TryParse(File.ReadAllText(marker), out id))
+                    return Process.GetProcessById(id);
+            }
+            catch (IOException) { }
+            Thread.Sleep(10);
+        }
+        throw new Exception("Controlled child process did not publish its PID marker.");
+    }
+
     private static void CheckBytes(byte[] actual, byte[] expected, string scenario)
     {
         int first = 0;
@@ -332,16 +349,52 @@ internal static class BridgeRegression
             "BridgeHeadlessRegression.exe");
         RawBytes(headless, fixture,
             new[] { "--regression-bom-relay", "--fixture-bytes", "app-server" }, "Headless BOM relay");
-        using (Process process = Start(bridge, fixture, new[] { "--fixture-bytes", "app-server" }))
-        using (var error = new Capture(process.StandardError.BaseStream))
+        string marker = Path.Combine(Path.GetDirectoryName(typeof(BridgeRegression).Assembly.Location),
+            "broken-consumer-" + Guid.NewGuid().ToString("N") + ".pid");
+        try
         {
-            // Losing the consumer must close the relay and its child even if
-            // VS Code's stdin remains open. Otherwise an approval can orphan it.
-            process.StandardOutput.Close();
-            bool exited = ExitWithin(process, 10000);
-            error.Finish();
-            Check(exited, "Broken stdout consumer left the bridge or child waiting forever");
+            using (Process process = Start(bridge, fixture,
+                new[] { "--fixture-bytes", "app-server", "--fixture-pid-file", marker }))
+            {
+                try
+                {
+                    using (Process child = WaitFixtureProcess(marker))
+                    {
+                        var blockedInput = new Thread(delegate()
+                        {
+                            try
+                            {
+                                byte[] bytes = new byte[300000];
+                                process.StandardInput.BaseStream.Write(bytes, 0, bytes.Length);
+                            }
+                            catch (IOException) { }
+                            catch (ObjectDisposedException) { }
+                        });
+                        blockedInput.IsBackground = true; blockedInput.Start();
+                        try
+                        {
+                            // Keep stdin busy/open and stderr unread while
+                            // dropping stdout. Both processes must exit before
+                            // stderr drains, even when another pipe is blocked.
+                            process.StandardOutput.Close();
+                            bool exited = ExitWithin(process, 10000);
+                            bool childExited = child.WaitForExit(3000);
+                            using (var error = new Capture(process.StandardError.BaseStream))
+                            {
+                                bool drained = error.Finish();
+                                Check(exited, "Broken stdout consumer left the bridge waiting forever");
+                                Check(childExited, "Broken stdout consumer left the child waiting forever");
+                                Check(drained, "Broken stdout consumer left stderr blocked");
+                                Check(blockedInput.Join(3000), "Broken stdout consumer left stdin blocked");
+                            }
+                        }
+                        finally { Stop(child); }
+                    }
+                }
+                finally { Stop(process); }
+            }
         }
+        finally { if (File.Exists(marker)) File.Delete(marker); }
         using (Process process = Start(bridge, bridge, new[] { "app-server" }))
         using (var output = new Capture(process.StandardOutput.BaseStream))
         using (var error = new Capture(process.StandardError.BaseStream))
@@ -398,6 +451,7 @@ internal static class BridgeRegression
 '@ | Set-Content -LiteralPath $testSource -Encoding UTF8
 @'
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -407,6 +461,9 @@ internal static class BridgeFixture
 {
     private static int Main(string[] args)
     {
+        int marker = Array.IndexOf(args, "--fixture-pid-file");
+        if (marker >= 0 && marker + 1 < args.Length)
+            File.WriteAllText(args[marker + 1], Process.GetCurrentProcess().Id.ToString());
         if (args[0] == "--fixture-args")
         {
             byte[] bytes = new UTF8Encoding(false).GetBytes(new JavaScriptSerializer().Serialize(args.Skip(1).ToArray()));

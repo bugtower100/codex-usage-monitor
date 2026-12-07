@@ -4,9 +4,11 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Web.Script.Serialization;
+using Microsoft.Win32.SafeHandles;
 
 namespace CodexRateMonitorBridge
 {
@@ -60,21 +62,27 @@ namespace CodexRateMonitorBridge
                 }
                 Process running = child;
                 Action closeInput = delegate { try { running.StandardInput.Close(); } catch { } };
+                int disconnected = 0;
                 Action brokenConsumer = delegate
                 {
-                    closeInput();
+                    Interlocked.Exchange(ref disconnected, 1);
+                    // Closing stdin can block while flushing to a full pipe.
+                    // Terminating the child first releases pending writes.
                     try { if (!running.HasExited) running.Kill(); } catch { }
+                    closeInput();
                 };
                 var stdin = StartPump(parentInput, child.StandardInput.BaseStream,
                     observe ? new LineObserver(state.ObserveClient, state.MarkIncomplete) : null, closeInput, closeInput);
-                var stdout = StartPump(child.StandardOutput.BaseStream, Console.OpenStandardOutput(),
+                var stdout = StartPump(child.StandardOutput.BaseStream, OpenOutput(false),
                     observe ? new LineObserver(state.ObserveServer, state.MarkIncomplete) : null, null, brokenConsumer);
-                var stderr = StartPump(child.StandardError.BaseStream, Console.OpenStandardError(), null, null, brokenConsumer);
+                var stderr = StartPump(child.StandardError.BaseStream, OpenOutput(true), null, null, brokenConsumer);
                 // All three directions drain concurrently. Never wait on stdin:
                 // VS Code can keep its pipe open after the child has exited.
                 child.WaitForExit();
-                stdout.Join();
-                stderr.Join();
+                // After a disconnect the other output can still be open but
+                // unread. Do not wait forever on that background pipe writer.
+                while (!stdout.Join(50) && Thread.VolatileRead(ref disconnected) == 0) { }
+                while (!stderr.Join(50) && Thread.VolatileRead(ref disconnected) == 0) { }
                 GC.KeepAlive(stdin);
                 return child.ExitCode;
             }
@@ -90,6 +98,13 @@ namespace CodexRateMonitorBridge
                 if (publisher != null) publisher.Dispose();
                 if (child != null) child.Dispose();
             }
+        }
+
+        private static Stream OpenOutput(bool error)
+        {
+            if (error ? Console.IsErrorRedirected : Console.IsOutputRedirected)
+                return new RedirectedOutputStream(error ? -12 : -11);
+            return error ? Console.OpenStandardError() : Console.OpenStandardOutput();
         }
 
         private static Thread StartPump(Stream input, Stream output, LineObserver observer, Action ended, Action failed)
@@ -173,6 +188,67 @@ namespace CodexRateMonitorBridge
                 slashes = 0;
             }
             return result.Append('\\', slashes * 2).Append('"').ToString();
+        }
+    }
+
+    // Framework ConsoleStream suppresses broken-pipe errors; FileStream also
+    // suppresses ERROR_NO_DATA. A relay must observe either so a disconnected
+    // client cannot leave its CLI waiting forever for input. No buffering,
+    // encoding conversion, handle ownership, or polling is added here.
+    internal sealed class RedirectedOutputStream : Stream
+    {
+        private readonly SafeFileHandle handle;
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr GetStdHandle(int standardHandle);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool WriteFile(SafeFileHandle file, IntPtr buffer, int count,
+            out int written, IntPtr overlapped);
+
+        internal RedirectedOutputStream(int standardHandle)
+        {
+            handle = new SafeFileHandle(GetStdHandle(standardHandle), false);
+            if (handle.IsInvalid) throw new IOException("Standard output handle is unavailable.");
+        }
+
+        public override bool CanRead { get { return false; } }
+        public override bool CanSeek { get { return false; } }
+        public override bool CanWrite { get { return !handle.IsClosed; } }
+        public override long Length { get { throw new NotSupportedException(); } }
+        public override long Position
+        {
+            get { throw new NotSupportedException(); }
+            set { throw new NotSupportedException(); }
+        }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) { throw new NotSupportedException(); }
+        public override long Seek(long offset, SeekOrigin origin) { throw new NotSupportedException(); }
+        public override void SetLength(long value) { throw new NotSupportedException(); }
+        public override void Write(byte[] buffer, int offset, int count)
+        {
+            if (buffer == null) throw new ArgumentNullException("buffer");
+            if (offset < 0 || count < 0 || offset > buffer.Length - count)
+                throw new ArgumentOutOfRangeException("count");
+            if (count == 0) return;
+            var pinned = GCHandle.Alloc(buffer, GCHandleType.Pinned);
+            try
+            {
+                while (count > 0)
+                {
+                    int written;
+                    if (!WriteFile(handle, IntPtr.Add(pinned.AddrOfPinnedObject(), offset), count,
+                        out written, IntPtr.Zero))
+                        throw new IOException("Standard pipe write failed (" + Marshal.GetLastWin32Error() + ").");
+                    if (written <= 0 || written > count) throw new IOException("Standard pipe write made no progress.");
+                    offset += written;
+                    count -= written;
+                }
+            }
+            finally { pinned.Free(); }
+        }
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) handle.Dispose();
+            base.Dispose(disposing);
         }
     }
 
