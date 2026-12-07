@@ -34,6 +34,8 @@
 
 默认在周额度距离下次重置不超过 **8 小时**、最早到期的重置券距离到期不超过 **24 小时**时，改变对应的时间文字颜色。数量、百分比和用量进度条仍沿用各自的颜色规则。
 
+浅色及秋日预设的临期文字使用深赭色 `#93600E` 和深红色 `#80231B`，让小字号提醒在浅背景上更清楚。
+
 - 「接近截止时间时变色」控制颜色提醒。
 - 「显示剩余时长」控制周额度和重置券的时间格式。可以关闭它，继续显示日期，同时保留颜色提醒。
 - 两个阈值与颜色可以独立调整，阈值单位为小时，包含临界时刻。
@@ -46,8 +48,8 @@
   "ShowRemaining": true,
   "WeeklyWarningHours": 8,
   "CreditsWarningHours": 24,
-  "WeeklyColor": "#B67A12",
-  "CreditsColor": "#B63E32"
+  "WeeklyColor": "#93600E",
+  "CreditsColor": "#80231B"
 }
 ```
 
@@ -91,8 +93,8 @@
   --row-gap: 6px;
   --weekly-warning-hours: 8;
   --credits-warning-hours: 24;
-  --weekly-countdown-color: #B67A12;
-  --credits-countdown-color: #B63E32;
+  --weekly-countdown-color: #93600E;
+  --credits-countdown-color: #80231B;
 }
 ```
 

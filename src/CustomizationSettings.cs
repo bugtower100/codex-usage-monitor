@@ -54,16 +54,16 @@ namespace CodexRateMonitorNative
             ShowRemaining = true;
             WeeklyWarningHours = 8;
             CreditsWarningHours = 24;
-            WeeklyColor = "#B67A12";
-            CreditsColor = "#B63E32";
+            WeeklyColor = "#93600E";
+            CreditsColor = "#80231B";
         }
 
         public void Normalize()
         {
             WeeklyWarningHours = CustomizationValues.ClampFinite(WeeklyWarningHours, 0, 168, 8);
             CreditsWarningHours = CustomizationValues.ClampFinite(CreditsWarningHours, 0, 720, 24);
-            WeeklyColor = CustomizationValues.NormalizeColor(WeeklyColor, "#B67A12");
-            CreditsColor = CustomizationValues.NormalizeColor(CreditsColor, "#B63E32");
+            WeeklyColor = CustomizationValues.NormalizeColor(WeeklyColor, "#93600E");
+            CreditsColor = CustomizationValues.NormalizeColor(CreditsColor, "#80231B");
         }
 
         public CountdownSettings Clone()
@@ -161,7 +161,7 @@ namespace CodexRateMonitorNative
                 return normal;
             double hours = CustomizationValues.ClampFinite(config.WeeklyWarningHours, 0, 168, 8);
             return (deadline - now.ToUniversalTime()).TotalHours <= hours
-                ? ColorTools.Parse(CustomizationValues.NormalizeColor(config.WeeklyColor, "#B67A12"))
+                ? ColorTools.Parse(CustomizationValues.NormalizeColor(config.WeeklyColor, "#93600E"))
                 : normal;
         }
 
@@ -172,7 +172,7 @@ namespace CodexRateMonitorNative
                 return normal;
             double hours = CustomizationValues.ClampFinite(config.CreditsWarningHours, 0, 720, 24);
             return (deadline - now.ToUniversalTime()).TotalHours <= hours
-                ? ColorTools.Parse(CustomizationValues.NormalizeColor(config.CreditsColor, "#B63E32"))
+                ? ColorTools.Parse(CustomizationValues.NormalizeColor(config.CreditsColor, "#80231B"))
                 : normal;
         }
 

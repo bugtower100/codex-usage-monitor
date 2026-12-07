@@ -1188,8 +1188,8 @@ namespace CodexRateMonitorNative
                 working.Style.Secondary = "#8A63D2";
                 working.Style.Warning = "#E6A23C";
                 working.Style.Danger = "#E45757";
-                working.Countdown.WeeklyColor = "#B67A12";
-                working.Countdown.CreditsColor = "#B63E32";
+                working.Countdown.WeeklyColor = "#93600E";
+                working.Countdown.CreditsColor = "#80231B";
             }
             LoadControls();
         }
@@ -1206,8 +1206,8 @@ namespace CodexRateMonitorNative
             working.Style.Secondary = "#6F783D";
             working.Style.Warning = "#B67A12";
             working.Style.Danger = "#B63E32";
-            working.Countdown.WeeklyColor = "#B67A12";
-            working.Countdown.CreditsColor = "#B63E32";
+            working.Countdown.WeeklyColor = "#93600E";
+            working.Countdown.CreditsColor = "#80231B";
             working.Layout.StackedCardWidth = 280;
             working.Layout.UsageRowHeight = 36;
             working.Layout.CreditsRowHeight = 36;

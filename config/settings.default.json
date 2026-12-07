@@ -44,8 +44,8 @@
     "ShowRemaining": true,
     "WeeklyWarningHours": 8,
     "CreditsWarningHours": 24,
-    "WeeklyColor": "#B67A12",
-    "CreditsColor": "#B63E32"
+    "WeeklyColor": "#93600E",
+    "CreditsColor": "#80231B"
   },
   "Mascot": {
     "Enabled": false,

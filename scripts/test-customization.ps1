@@ -158,7 +158,7 @@ internal static class CustomizationRegression
     {
         object options = Get(Settings(), "Countdown");
         Check(SameColor(Weekly(Window(Now.AddHours(8).AddSeconds(1)), options), Normal), "Weekly warning started before eight-hour boundary");
-        Check(!SameColor(Weekly(Window(Now.AddHours(8)), options), Normal), "Weekly warning missed exact eight-hour boundary");
+        Check(SameColor(Weekly(Window(Now.AddHours(8)), options), Color.FromArgb(0x93, 0x60, 0x0E)), "Weekly warning missed exact eight-hour boundary or the readable default color");
         Check(!SameColor(Weekly(Window(Now.AddSeconds(-1)), options), Normal), "Past weekly deadline lost warning");
         Check(SameColor(Weekly(null, options), Normal), "Unknown weekly window is highlighted");
         object invalid = Window(Now); Set(invalid, "ResetsAt", null);
@@ -166,7 +166,7 @@ internal static class CustomizationRegression
         Set(invalid, "ResetsAt", Int64.MaxValue);
         Check(SameColor(Weekly(invalid, options), Normal), "Out-of-range weekly timestamp is highlighted");
         Check(SameColor(Credit(Now.AddHours(24).AddSeconds(1).UtcDateTime, options), Normal), "Credit warning started before 24-hour boundary");
-        Check(!SameColor(Credit(Now.AddHours(24).UtcDateTime, options), Normal), "Credit warning missed exact 24-hour boundary");
+        Check(SameColor(Credit(Now.AddHours(24).UtcDateTime, options), Color.FromArgb(0x80, 0x23, 0x1B)), "Credit warning missed exact 24-hour boundary or the readable default color");
         Check(!SameColor(Credit(Now.AddSeconds(-1).UtcDateTime, options), Normal), "Expired credit lost warning");
         Check(SameColor(Credit(null, options), Normal) && SameColor(Credit(DateTime.MinValue, options), Normal), "Unknown credit expiry is highlighted");
         DateTime local = Now.AddHours(23).LocalDateTime;
@@ -276,7 +276,8 @@ internal static class CustomizationRegression
             new[] { "Background", "#F1C98E" }, new[] { "CardBackground", "#FFF0D6" },
             new[] { "Border", "#B57C47" }, new[] { "Text", "#533A2B" },
             new[] { "MutedText", "#79573C" }, new[] { "Track", "#E4C59D" },
-            new[] { "Primary", "#B85C2B" }, new[] { "Secondary", "#6F783D" }
+            new[] { "Primary", "#B85C2B" }, new[] { "Secondary", "#6F783D" },
+            new[] { "Warning", "#B67A12" }, new[] { "Danger", "#B63E32" }
         }) Set(Get(settings, "Style"), color[0], color[1]);
         object mascot = Get(settings, "Mascot"); Set(mascot, "Enabled", true); Set(mascot, "ImagePath", imagePath);
         Set(mascot, "Height", 80d); Set(mascot, "MaxWidth", 160d); Set(mascot, "Gap", 7d);
@@ -324,6 +325,16 @@ internal static class CustomizationRegression
                 if (dpi == 144 && !String.IsNullOrEmpty(captures))
                     bitmap.Save(Path.Combine(captures, "credits-" + height.ToString("0", CultureInfo.InvariantCulture) + "-144dpi.png"), ImageFormat.Png);
             }
+        }
+        if (!String.IsNullOrEmpty(captures))
+        {
+            Set(mascot, "Enabled", false);
+            Set(Get(settings, "Layout"), "StackedCardWidth", 280d);
+            Set(Get(settings, "Layout"), "UsageRowHeight", 36d);
+            Set(Get(settings, "Layout"), "CreditsRowHeight", 36d);
+            Set(Get(settings, "Style"), "Scale", 1.13d);
+            using (Bitmap bitmap = (Bitmap)Static(rendererType, "CreateBitmap", settings, snapshot, credits, null, 144))
+                bitmap.Save(Path.Combine(captures, "autumn-cards-only-144dpi.png"), ImageFormat.Png);
         }
         Static(cacheType, "Clear");
     }
