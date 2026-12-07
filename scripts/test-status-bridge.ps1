@@ -259,8 +259,21 @@ internal static class BridgeRegression
             ", first difference " + first + ").");
     }
 
+    private static string FixtureFailure(Capture capture)
+    {
+        if (capture.Error != null) return capture.Error.GetType().Name;
+        // Only the controlled fixture is used here, never a real Codex process.
+        // Skip its known synthetic stderr prefix and cap any failure diagnostic.
+        byte[] bytes = capture.Bytes.ToArray();
+        int offset = 0;
+        while (offset < bytes.Length && bytes[offset] == 90) offset++;
+        return offset == bytes.Length ? "none" : Encoding.UTF8.GetString(bytes, offset,
+            Math.Min(512, bytes.Length - offset)).Replace("\r", " ").Replace("\n", " ");
+    }
+
     private static void RawBytes(string bridge, string fixture, string[] args, string scenario)
     {
+        Console.WriteLine("Checking " + scenario + " concurrent native pipes.");
         using (Process process = Start(bridge, fixture, args))
         using (var output = new Capture(process.StandardOutput.BaseStream))
         using (var error = new Capture(process.StandardError.BaseStream))
@@ -277,9 +290,19 @@ internal static class BridgeRegression
                 catch (Exception failed) { writeError = failed; }
             });
             stdin.IsBackground = true; stdin.Start();
-            Check(ExitWithin(process, 15000), "Simultaneous large stdin/stdout/stderr deadlocked");
-            Check(stdin.Join(3000) && writeError == null && (output.Finish() & error.Finish()), "Large pipe transfer did not drain cleanly");
-            Check(process.ExitCode == 23, "Relay changed nonzero child exit code");
+            Check(ExitWithin(process, 15000), scenario + " simultaneous stdin/stdout/stderr deadlocked");
+            bool inputFinished = stdin.Join(3000);
+            bool outputFinished = output.Finish();
+            bool errorFinished = error.Finish();
+            string detail = " (exit " + process.ExitCode + ", stdout bytes " + output.Bytes.Length +
+                ", stderr bytes " + error.Bytes.Length + ", fixture diagnostic: " + FixtureFailure(error) + ").";
+            Check(inputFinished, scenario + " stdin writer did not finish" + detail);
+            Check(writeError == null, scenario + " stdin write failed: " +
+                (writeError == null ? "none" : writeError.GetType().Name) + detail);
+            Check(outputFinished, scenario + " stdout did not drain: " +
+                (output.Error == null ? "timeout" : output.Error.GetType().Name) + detail);
+            Check(errorFinished, scenario + " stderr did not drain" + detail);
+            Check(process.ExitCode == 23, scenario + " changed nonzero child exit code" + detail);
             CheckBytes(output.Bytes.ToArray(), Enumerable.Repeat((byte)65, 200000).Concat(input).ToArray(), scenario + " raw stdout");
             CheckBytes(error.Bytes.ToArray(), Enumerable.Repeat((byte)90, 200000).ToArray(), scenario + " raw stderr");
             string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CodexRateMonitor", "bridge", name);
