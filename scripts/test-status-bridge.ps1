@@ -17,6 +17,7 @@ $BridgePath = [IO.Path]::GetFullPath($BridgePath)
 $testSource = Join-Path $testDirectory 'BridgeRegression.cs'
 $fixtureSource = Join-Path $testDirectory 'BridgeFixture.cs'
 $testExe = Join-Path $testDirectory 'BridgeRegression.exe'
+$headlessTestExe = Join-Path $testDirectory 'BridgeHeadlessRegression.exe'
 $fixtureExe = Join-Path $testDirectory 'BridgeFixture.exe'
 @'
 using System;
@@ -323,10 +324,13 @@ internal static class BridgeRegression
             Check(error.Bytes.Length == 0 && Json.Deserialize<string[]>(result).SequenceEqual(values), "Child argv or stdout changed");
         }
         RawBytes(bridge, fixture, new[] { "--fixture-bytes", "app-server" }, "Native relay");
-        // Exercise the production entry point after a BOM-bearing encoding
-        // was selected, in a real Windows process with no attached console.
-        // This catches both accidental preambles and SetConsoleCP regressions.
-        RawBytes(typeof(BridgeRegression).Assembly.Location, fixture,
+        // A GUI-subsystem entry point has no console attachment. CreateNoWindow
+        // alone can retain an invisible console for a console-subsystem program.
+        // Keep all redirected pipe handles intact and exercise the production
+        // entry point after selecting a BOM-bearing managed input encoding.
+        string headless = Path.Combine(Path.GetDirectoryName(typeof(BridgeRegression).Assembly.Location),
+            "BridgeHeadlessRegression.exe");
+        RawBytes(headless, fixture,
             new[] { "--regression-bom-relay", "--fixture-bytes", "app-server" }, "Headless BOM relay");
         using (Process process = Start(bridge, fixture, new[] { "--fixture-bytes", "app-server" }))
         using (var error = new Capture(process.StandardError.BaseStream))
@@ -441,6 +445,8 @@ if (-not $PureOnly) {
     if (-not (Test-Path -LiteralPath $BridgePath)) { throw 'Build the bridge first.' }
     & $CompilerPath /nologo /target:exe "/out:$fixtureExe" /reference:System.Core.dll /reference:System.Web.Extensions.dll $fixtureSource
     if ($LASTEXITCODE -ne 0) { throw 'Bridge fixture compilation failed.' }
+    & $CompilerPath /nologo /target:winexe /main:BridgeRegression "/out:$headlessTestExe" /reference:System.Core.dll /reference:System.Web.Extensions.dll (Join-Path $repoRoot 'src\CodexStatusBridge.cs') $testSource
+    if ($LASTEXITCODE -ne 0) { throw 'Headless bridge regression compilation failed.' }
 }
 if ($RuntimePath) { & $RuntimePath $testExe } elseif ($PureOnly) { & $testExe } else { & $testExe $BridgePath $fixtureExe }
 if ($LASTEXITCODE -ne 0) { throw 'Bridge regression failed.' }
