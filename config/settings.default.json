@@ -18,20 +18,22 @@
     "ScaleBasisVersion": 2,
     "Scale": 1.13,
     "Opacity": 1,
-    "CornerRadius": 8,
+    "CornerRadius": 14,
     "FontSize": 15,
     "ResetFontSize": 11,
     "FontFamily": "Microsoft JhengHei UI",
-    "Background": "#F1C98E",
-    "CardBackground": "#FFF0D6",
-    "Border": "#B57C47",
-    "Text": "#533A2B",
-    "MutedText": "#79573C",
-    "Track": "#E4C59D",
-    "Primary": "#B85C2B",
-    "Secondary": "#6F783D",
-    "Warning": "#B67A12",
-    "Danger": "#B63E32"
+    "Background": "#EDCCA160",
+    "CardBackground": "#FFF2D95C",
+    "Border": "#C1945A99",
+    "Text": "#3F2C22",
+    "MutedText": "#634733",
+    "Track": "#9B6A3638",
+    "Primary": "#A2542B",
+    "Secondary": "#646B32",
+    "Warning": "#916218",
+    "Danger": "#A04132",
+    "Backdrop": "acrylic",
+    "BackdropTint": "#E5B87445"
   },
   "Layout": {
     "StackedCardWidth": 280,
@@ -44,8 +46,8 @@
     "ShowRemaining": true,
     "WeeklyWarningHours": 8,
     "CreditsWarningHours": 24,
-    "WeeklyColor": "#93600E",
-    "CreditsColor": "#80231B"
+    "WeeklyColor": "#7D5119",
+    "CreditsColor": "#90392F"
   },
   "Mascot": {
     "Enabled": false,
@@ -54,5 +56,10 @@
     "MaxWidth": 260,
     "Gap": 0,
     "Alignment": "center"
+  },
+  "Tasks": {
+    "Enabled": true,
+    "NotifyOnCompletion": true,
+    "NotifyOnAttention": true
   }
 }

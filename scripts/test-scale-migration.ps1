@@ -36,7 +36,13 @@ internal static class ScaleMigrationTest
     private static void Set(object value,string name,object next) { value.GetType().GetProperty(name).SetValue(value,next,null); }
     private static object Call(object value,string name,params object[] args) { return value.GetType().GetMethod(name,Instance).Invoke(value,args); }
     private static void Check(bool value,string name) { if(!value) throw new Exception(name); assertions++; }
-    private static object Parse(string text) { return Settings.GetMethod("Parse",Static).Invoke(null,new object[]{text}); }
+    private static object Parse(string text) {
+        object settings = Settings.GetMethod("Parse",Static).Invoke(null,new object[]{text});
+        // Isolate legacy scale migration from the new optional footer/material.
+        Set(Get(settings,"Tasks"),"Enabled",false);
+        Set(Get(settings,"Style"),"Backdrop","none");
+        return settings;
+    }
     private static double Scale(object settings) { return (double)Get(Get(settings,"Style"),"Scale"); }
     private static string Legacy(double scale) {
         return "{\"Language\":\"en\",\"OverlayMode\":\"desktop\",\"DesktopX\":123,\"DesktopY\":234,\"RefreshSeconds\":90,"+
@@ -61,6 +67,7 @@ internal static class ScaleMigrationTest
     }
     private static void MigrationTests(Assembly current) {
         object fresh=Activator.CreateInstance(Settings,true);
+        Set(Get(fresh,"Tasks"),"Enabled",false);
         Check(Scale(fresh)==1 && (int)Get(Get(fresh,"Style"),"ScaleBasisVersion")==2,"new settings must be current-basis 100%");
         Check(Pixels(fresh,96,true)==new Size(597,34),"new 100% must retain the 85% scale factor with equal-width credit cards");
         foreach(double legacy in new[]{0.75,0.82,0.85,1d,1.35,1.5}) {

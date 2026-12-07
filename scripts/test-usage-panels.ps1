@@ -38,6 +38,25 @@ internal static class UsagePanelsRegression
     private static object Field(object value, string name) { return value.GetType().GetField(name, PrivateInstance).GetValue(value); }
     private static object Call(object value, string name, params object[] args) { return value.GetType().GetMethod(name).Invoke(value, args); }
     private static object Static(Type type, string name, params object[] args) { return type.GetMethod(name).Invoke(null, args); }
+    // Exact bar colors and red/blue glyph masks require an opaque, neutral
+    // fixture palette. Glass and autumn defaults have their own regression tests.
+    private static void ConfigureQuotaFixture(object settings)
+    {
+        Set(Get(settings, "Tasks"), "Enabled", false);
+        object style = Get(settings, "Style");
+        Set(style, "Backdrop", "none");
+        Set(style, "Background", "#F7F7F5");
+        Set(style, "CardBackground", "#FFFFFF");
+        Set(style, "Border", "#D8D8D4");
+        Set(style, "Text", "#252525");
+        Set(style, "MutedText", "#727272");
+        Set(style, "Track", "#EAEAE7");
+        Set(style, "Primary", "#4F8CFF");
+        Set(style, "Secondary", "#8A63D2");
+        Set(style, "Warning", "#E6A23C");
+        Set(style, "Danger", "#E45757");
+    }
+
     private static void Check(bool condition, string message)
     {
         if (nativeError != null) throw new Exception("Native window callback failed", nativeError);
@@ -47,6 +66,7 @@ internal static class UsagePanelsRegression
     private static object Settings(string language, string lines)
     {
         object settings = Activator.CreateInstance(settingsType, true);
+        ConfigureQuotaFixture(settings);
         Set(settings, "Language", language); Set(settings, "DisplayLines", lines);
         Set(settings, "ShowResetCredits", false);
         return settings;

@@ -110,6 +110,7 @@ namespace CodexRateMonitorNative
         private OverlayLayout layout;
         private CountdownSettings countdown;
         private DateTimeOffset now;
+        private bool readableFallback;
 
         public static Size GetLogicalSize(MonitorSettings settings, bool credits)
         {
@@ -147,7 +148,25 @@ namespace CodexRateMonitorNative
         public static Bitmap CreateBitmap(MonitorSettings settings, RateSnapshot snapshot,
             ResetCreditsInfo credits, string status, int dpi)
         {
+            return CreateBitmapWithBackdrop(settings, snapshot, credits, status, dpi, false);
+        }
+
+        public static Rectangle GetPanelPixelBounds(MonitorSettings settings, RateSnapshot snapshot,
+            ResetCreditsInfo credits, int dpi)
+        {
+            OverlayRenderer renderer = CreateRenderer(settings, snapshot, credits, null);
+            RectangleF logical = renderer.layout.PanelBounds;
+            float scale = GetScale(settings, dpi);
+            return Rectangle.FromLTRB((int)Math.Round(logical.Left * scale),
+                (int)Math.Round(logical.Top * scale), (int)Math.Round(logical.Right * scale),
+                (int)Math.Round(logical.Bottom * scale));
+        }
+
+        public static Bitmap CreateBitmapWithBackdrop(MonitorSettings settings, RateSnapshot snapshot,
+            ResetCreditsInfo credits, string status, int dpi, bool readableFallback)
+        {
             OverlayRenderer renderer = CreateRenderer(settings, snapshot, credits, status);
+            renderer.readableFallback = readableFallback;
             float scale = GetScale(settings, dpi);
             Size size = new Size((int)Math.Round(renderer.layout.TotalSize.Width * scale),
                 (int)Math.Round(renderer.layout.TotalSize.Height * scale));
@@ -221,6 +240,14 @@ namespace CodexRateMonitorNative
             Color text = ColorTools.Parse(settings.Style.Text);
             Color muted = ColorTools.Parse(settings.Style.MutedText);
             Color track = ColorTools.Parse(settings.Style.Track);
+            if (readableFallback)
+            {
+                // Native material can be unavailable in remote sessions, high
+                // contrast, or when Windows transparency is disabled. Preserve
+                // legibility instead of leaving pale text on a busy desktop.
+                outer = GlassThemeValues.EnsureAlpha(outer, 235);
+                card = GlassThemeValues.EnsureAlpha(card, 230);
+            }
 
             using (var outerBrush = new SolidBrush(outer))
             using (var borderPen = new Pen(border, 1f))
@@ -229,6 +256,13 @@ namespace CodexRateMonitorNative
                     panel.Width - 1f, panel.Height - 1f),
                 radius))
             {
+                if (!readableFallback && GlassThemeValues.NormalizeMode(settings.Style.Backdrop) == "acrylic")
+                {
+                    // Keep the same warm tint with Windows 11 system acrylic
+                    // and Windows 10 accent acrylic; never tint the text.
+                    using (var tintBrush = new SolidBrush(ColorTools.Parse(settings.Style.BackdropTint)))
+                        g.FillPath(tintBrush, outerPath);
+                }
                 g.FillPath(outerBrush, outerPath);
                 g.DrawPath(borderPen, outerPath);
             }
@@ -378,6 +412,7 @@ namespace CodexRateMonitorNative
             {
                 Color danger = ColorTools.Parse(settings.Style.Danger);
                 cardFill = Color.FromArgb(
+                    card.A,
                     Math.Min(255, card.R + 38),
                     (card.G + danger.G) / 2,
                     (card.B + danger.B) / 2);

@@ -270,13 +270,16 @@ internal static class SettingsLayoutSmoke
                     Check(Descendants(form).Any(delegate(Control control) { return control.Text == translated; }),
                         language + ": missing translated customization control " + key);
                 }
-                var usagePanels = (ComboBox)formType.GetField("usagePanels", PrivateInstance).GetValue(form);
-                foreach (string option in usagePanels.Items)
+                foreach (string field in new[] { "usagePanels", "backdrop" })
                 {
-                    int textWidth = TextRenderer.MeasureText(option, usagePanels.Font, Size.Empty,
-                        TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding).Width;
-                    Check(textWidth + SystemInformation.VerticalScrollBarWidth + 8 <= usagePanels.ClientSize.Width,
-                        language + " / " + dpi + " DPI: panel option clipped: " + option);
+                    var combo = (ComboBox)formType.GetField(field, PrivateInstance).GetValue(form);
+                    foreach (string option in combo.Items)
+                    {
+                        int textWidth = TextRenderer.MeasureText(option, combo.Font, Size.Empty,
+                            TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding).Width;
+                        Check(textWidth + SystemInformation.VerticalScrollBarWidth + 8 <= combo.ClientSize.Width,
+                            language + " / " + dpi + " DPI: " + field + " option clipped: " + option);
+                    }
                 }
                 try { VerifyContent(form); }
                 catch (Exception ex)

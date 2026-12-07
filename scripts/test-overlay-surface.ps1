@@ -113,6 +113,11 @@ internal static class OverlaySurfaceSmoke
         Type previewType = assembly.GetType("CodexRateMonitorNative.OverlayPreviewControl", true);
         Type overlayType = assembly.GetType("CodexRateMonitorNative.OverlayForm", true);
         object settings = Activator.CreateInstance(settingsType, true);
+            // Exercise the original quota-card geometry independently of the task footer.
+            Set(Get(settings, "Tasks"), "Enabled", false);
+            Set(Get(settings, "Style"), "Backdrop", "none");
+            Set(Get(settings, "Style"), "Background", "#F7F7F5");
+            Set(Get(settings, "Style"), "CardBackground", "#FFFFFF");
         Set(settings, "Language", "zh-CN");
         Set(settings, "OverlayMode", "desktop");
         object style = Get(settings, "Style");

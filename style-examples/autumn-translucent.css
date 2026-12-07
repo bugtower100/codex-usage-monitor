@@ -1,0 +1,34 @@
+/* 秋日透光：保留背景与卡片透明度，不启用背景模糊。
+   Autumn translucency without blur. Import from appearance settings. */
+:root {
+  --backdrop: none;
+  --backdrop-tint: #E5B87445;
+  --background: #EDCCA160;
+  --card-background: #FFF2D95C;
+  --border: #C1945A99;
+  --text: #3F2C22;
+  --muted-text: #634733;
+  --track: #9B6A3638;
+  --primary: #A2542B;
+  --secondary: #646B32;
+  --warning: #916218;
+  --danger: #A04132;
+  --weekly-countdown-color: #7D5119;
+  --credits-countdown-color: #90392F;
+  --font-size: 15px;
+  --reset-font-size: 11px;
+  --font-family: "Microsoft JhengHei UI";
+  --corner-radius: 14px;
+  --opacity: 1;
+  --scale: 1.13;
+  --stacked-card-width: 280px;
+  --usage-row-height: 36px;
+  --credits-row-height: 36px;
+  --row-gap: 6px;
+  --weekly-warning-hours: 8;
+  --credits-warning-hours: 24;
+  --mascot-height: 100px;
+  --mascot-max-width: 260px;
+  --mascot-gap: 0px;
+  --mascot-alignment: center;
+}

@@ -13,6 +13,7 @@ namespace CodexRateMonitorNative
         public RectangleF[] UsageBounds { get; private set; }
         public RectangleF CreditsBounds { get; private set; }
         public RectangleF MascotBounds { get; private set; }
+        public RectangleF TaskToggleBounds { get; private set; }
         public bool HasMascot { get { return !MascotBounds.IsEmpty; } }
 
         public static OverlayLayout Create(MonitorSettings settings, int usageCount,
@@ -61,6 +62,15 @@ namespace CodexRateMonitorNative
                     creditsBounds = new RectangleF(5 + usageCount * 232, 5, 228, inlineHeight);
             }
 
+            // Keep the interactive task footer out of click-through attachment
+            // mode. The tray's Tasks command remains available in either mode.
+            RectangleF taskToggleBounds = RectangleF.Empty;
+            if (settings.OverlayMode == "desktop" && settings.Tasks != null && settings.Tasks.Enabled)
+            {
+                taskToggleBounds = new RectangleF(3, panelHeight, panelWidth - 6, 26);
+                panelHeight += 28;
+            }
+
             int imageWidth = 0;
             int imageHeight = 0;
             int headerHeight = 0;
@@ -83,6 +93,7 @@ namespace CodexRateMonitorNative
                 usageBounds[index].Offset(panelLeft, headerHeight);
             statusBounds.Offset(panelLeft, headerHeight);
             if (hasCredits) creditsBounds.Offset(panelLeft, headerHeight);
+            if (!taskToggleBounds.IsEmpty) taskToggleBounds.Offset(panelLeft, headerHeight);
 
             RectangleF imageBounds = RectangleF.Empty;
             if (imageHeight > 0)
@@ -102,7 +113,8 @@ namespace CodexRateMonitorNative
                 StatusBounds = statusBounds,
                 UsageBounds = usageBounds,
                 CreditsBounds = creditsBounds,
-                MascotBounds = imageBounds
+                MascotBounds = imageBounds,
+                TaskToggleBounds = taskToggleBounds
             };
         }
 

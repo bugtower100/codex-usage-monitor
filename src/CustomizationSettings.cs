@@ -4,6 +4,29 @@ using System.Globalization;
 
 namespace CodexRateMonitorNative
 {
+    internal static class GlassThemeValues
+    {
+        public const string DefaultTint = "#E5B87445";
+
+        public static string NormalizeMode(string value)
+        {
+            return string.Equals((value ?? "").Trim(), "acrylic", StringComparison.OrdinalIgnoreCase)
+                ? "acrylic" : "none";
+        }
+
+        public static Color SafeBackColor(Color color)
+        {
+            // WinForms BackColor is an opaque GDI fallback. The renderer owns
+            // all theme alpha, avoiding unsupported transparent BackColor errors.
+            return Color.FromArgb(255, color.R, color.G, color.B);
+        }
+
+        public static Color EnsureAlpha(Color color, int minimum)
+        {
+            return Color.FromArgb(Math.Max(color.A, minimum), color.R, color.G, color.B);
+        }
+    }
+
     internal sealed class OverlayLayoutSettings
     {
         public double StackedCardWidth { get; set; }
