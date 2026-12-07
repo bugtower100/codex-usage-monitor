@@ -509,6 +509,16 @@ namespace CodexRateMonitorNative
                 int none = 1;
                 DwmSetWindowAttribute(window, 38, ref none, sizeof(int));
             }
+            return TryApplyAccent(window, tint, out status);
+        }
+
+        // The caller prepares the DWM frame before selecting a material. Keep
+        // this path callable independently for same-window capture diagnostics;
+        // production still prefers the documented Windows 11 system backdrop.
+        internal static bool TryApplyAccent(IntPtr window, Color tint, out GlassBackdropStatus status)
+        {
+            status = GlassBackdropStatus.NativeFailure;
+            uint build = GetBuild();
             // Compatibility path: the accent-policy payload is not a stable
             // public SDK contract. Resolve the API dynamically, check success,
             // and leave no visible window if the OS declines both materials.

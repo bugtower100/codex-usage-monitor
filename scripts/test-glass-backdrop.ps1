@@ -37,6 +37,8 @@ internal static class GlassBackdropSmoke
     [DllImport("user32.dll", EntryPoint = "GetWindowLongW")] private static extern int GetWindowLong(IntPtr window, int index);
     [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(NativePoint point);
     [DllImport("user32.dll")] private static extern IntPtr SendMessage(IntPtr window, int message, IntPtr wParam, IntPtr lParam);
+    [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
+    [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr window, int attribute, out int value, int size);
     private static Exception nativeError;
     private static Assembly assembly;
     private static Type TypeOf(string name) { return assembly.GetType("CodexRateMonitorNative." + name, true); }
@@ -220,6 +222,65 @@ internal static class GlassBackdropSmoke
             Console.WriteLine("INCONCLUSIVE capture does not distinguish translucent blur from simple tint/opacity; inspect the paired images on an interactive desktop.");
     }
 
+    private static IntPtr CaptureAccentComparison(object controller, Form foreground, Form pattern, Rectangle panel,
+        string captures, IntPtr initialFocus)
+    {
+        IntPtr material = (IntPtr)Get(controller, "BackdropHandle");
+        int selected;
+        int query = DwmGetWindowAttribute(material, 38, out selected, sizeof(int));
+        if (query < 0 || selected != 3)
+        {
+            Console.WriteLine("SKIP Accent comparison: the production material is not a selected DWM system acrylic backdrop (query=" + query + ", selected=" + selected + ").");
+            return material;
+        }
+        Color tint = Color.FromArgb(69, 229, 184, 116);
+        try
+        {
+            int none = 1; // DWMSBT_NONE: isolate Accent, do not stack materials.
+            int cleared = DwmSetWindowAttribute(material, 38, ref none, sizeof(int));
+            query = DwmGetWindowAttribute(material, 38, out selected, sizeof(int));
+            if (cleared < 0 || query < 0 || selected != none)
+                Console.WriteLine("SKIP Accent comparison: DWM system material could not be verifiably disabled (set=" + cleared + ", query=" + query + ", selected=" + selected + ").");
+            else
+            {
+                object[] arguments = new object[] { material, tint, null };
+                MethodInfo apply = TypeOf("GlassNative").GetMethod("TryApplyAccent", BindingFlags.Static | BindingFlags.NonPublic);
+                bool accepted = (bool)apply.Invoke(null, arguments);
+                Pump();
+                Console.WriteLine("INFO Accent-only API request accepted=" + accepted + ", status=" + arguments[2] + "; DWM system backdrop is disabled.");
+                if (accepted)
+                {
+                    Check(GetForegroundWindow() == initialFocus, "Accent comparison stole focus");
+                    CheckHitTarget(new NativePoint { X = foreground.Left + 100, Y = foreground.Top + 60 },
+                        foreground.Handle, "Accent comparison intercepted desktop pointer targeting");
+                    CheckHitTarget(new NativePoint { X = foreground.Left + panel.Left + 1, Y = foreground.Top + panel.Top + 1 },
+                        pattern.Handle, "Accent comparison intercepted transparent-corner input");
+                    using (Bitmap image = Capture(foreground))
+                    using (var before = new Bitmap(Path.Combine(captures, "glass-native-disabled.png")))
+                    {
+                        image.Save(Path.Combine(captures, "glass-accent-requested.png"));
+                        Console.WriteLine("INFO visual path: Accent compatibility only, same position and foreground alpha.");
+                        ReportVisualDiagnostic(before, image, panel);
+                    }
+                }
+                else Console.WriteLine("SKIP Accent visual comparison: the compatibility API declined the material.");
+            }
+        }
+        finally
+        {
+            // Recreate only the companion to clear the experimental Accent
+            // policy completely, then resume the unmodified production path.
+            // The foreground HWND, focus, geometry and bitmap remain intact.
+            Call(controller, "Update", panel, 14d, "none", tint);
+            Call(controller, "Update", panel, 14d, "acrylic", tint);
+            Pump();
+            Check((bool)Get(controller, "NativeApplied") && (bool)Get(controller, "IsActive"),
+                "production material did not restore after the Accent comparison");
+            Check(GetForegroundWindow() == initialFocus, "restoring production material stole focus");
+        }
+        return (IntPtr)Get(controller, "BackdropHandle");
+    }
+
     private static void PresentForeground(Form foreground, Rectangle panel, float radius)
     {
         using (var surface = new Bitmap(foreground.Width, foreground.Height, PixelFormat.Format32bppPArgb))
@@ -340,8 +401,11 @@ internal static class GlassBackdropSmoke
                     using (var before = new Bitmap(Path.Combine(captures, "glass-native-disabled.png")))
                     {
                         image.Save(Path.Combine(captures, "glass-native-requested.png"));
+                        Console.WriteLine("INFO visual path: default production material.");
                         ReportVisualDiagnostic(before, image, panel);
                     }
+                if (!string.IsNullOrEmpty(captures))
+                    material = CaptureAccentComparison(controller, foreground, pattern, panel, captures, initialFocus);
                 foreground.Location = new Point(foreground.Left + 24, foreground.Top + 12);
                 Pump();
                 NativeRect rect;
