@@ -510,15 +510,20 @@ namespace CodexRateMonitorNative
             var footer = Controls.OfType<Panel>().Single(delegate(Panel panel) { return panel.Dock == DockStyle.Bottom; });
             var root = (TableLayoutPanel)content.Controls[0];
             MaximumSize = Size.Empty;
+            // Windows may cap a large window before ClientSize has caught up
+            // with its requested DPI-scaled size. Subtracting that cached size
+            // from Width/Height can produce a negative border. Ask WinForms
+            // for the non-client frame directly instead.
+            Size frame = SizeFromClientSize(Size.Empty);
             int preferredWidth = (int)Math.Round(820d * LayoutDpi / 96d);
-            int targetWidth = Math.Min(preferredWidth + Width - ClientSize.Width, available.Width);
+            int targetWidth = Math.Min(preferredWidth + frame.Width, available.Width);
             Width = targetWidth;
             // Width changes can precede the dock pass. Reflow the action row
             // before using its height to fit the whole dialog.
             PerformLayout();
             LayoutFooter(footer, (Panel)footer.Controls[0]);
             LayoutContent(content, root);
-            int preferredHeight = root.Height + footer.Height + Height - ClientSize.Height;
+            int preferredHeight = root.Height + footer.Height + frame.Height;
             MaximumSize = available.Size;
             // Updating native size constraints can change the current bounds.
             // Keep the requested width instead of reading that intermediate size.
