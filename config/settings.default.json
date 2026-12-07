@@ -60,6 +60,6 @@
   "Tasks": {
     "Enabled": true,
     "NotifyOnCompletion": true,
-    "NotifyOnAttention": true
+    "NotifyOnAttention": false
   }
 }

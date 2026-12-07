@@ -17,7 +17,18 @@ namespace CodexRateMonitorNative
 
         public static bool IsFullscreenOnMonitor(IntPtr overlay)
         {
-            IntPtr monitor = MonitorFromWindow(overlay, 2);
+            return IsFullscreenOnSelectedMonitor(overlay, MonitorFromWindow(overlay, 2));
+        }
+
+        public static bool IsFullscreenAt(IntPtr overlay, Rectangle bounds)
+        {
+            var rect = new NativeMethods.RECT { Left = bounds.Left, Top = bounds.Top,
+                Right = bounds.Right, Bottom = bounds.Bottom };
+            return IsFullscreenOnSelectedMonitor(overlay, MonitorFromRect(ref rect, 2));
+        }
+
+        private static bool IsFullscreenOnSelectedMonitor(IntPtr overlay, IntPtr monitor)
+        {
             var info = new MonitorInfo { Size = Marshal.SizeOf(typeof(MonitorInfo)) };
             if (monitor == IntPtr.Zero || !GetMonitorInfo(monitor, ref info))
                 return false;
@@ -136,6 +147,7 @@ namespace CodexRateMonitorNative
         }
 
         [DllImport("user32.dll")] private static extern IntPtr MonitorFromWindow(IntPtr window, uint flags);
+        [DllImport("user32.dll")] private static extern IntPtr MonitorFromRect(ref NativeMethods.RECT rect, uint flags);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         private static extern bool GetMonitorInfo(IntPtr monitor, ref MonitorInfo info);
         [DllImport("user32.dll")] private static extern IntPtr GetTopWindow(IntPtr window);

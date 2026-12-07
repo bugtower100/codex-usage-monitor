@@ -143,7 +143,11 @@ namespace CodexRateMonitorNative
             trayMenu = BuildTrayMenu();
             trayIcon.ContextMenuStrip = trayMenu;
             trayIcon.Visible = true;
-            trayIcon.DoubleClick += delegate { ShowAppearanceSettings(); };
+            trayIcon.DoubleClick += delegate
+            {
+                if (overlay.UserHidden) { nextWindowCheck = 0; overlay.ShowByUser(); }
+                else ShowAppearanceSettings();
+            };
 
             timer = new System.Windows.Forms.Timer();
             timer.Interval = 250;
@@ -161,7 +165,6 @@ namespace CodexRateMonitorNative
             topmostTimer.Tick += delegate
             {
                 overlay.ReassertTopmost();
-                ReassertTaskPanelTopmost();
             };
             topmostTimer.Start();
 
@@ -194,6 +197,17 @@ namespace CodexRateMonitorNative
             var menu = new ContextMenuStrip();
             menu.Items.Add(I18n.T("AppearanceMenu"), null, delegate { ShowAppearanceSettings(); });
             menu.Items.Add(I18n.T("TasksMenu"), null, delegate { ShowTaskPanel(false); });
+            var visibilityItem = new ToolStripMenuItem(I18n.T("OverlayHide"));
+            visibilityItem.Click += delegate
+            {
+                if (overlay.UserHidden) { nextWindowCheck = 0; overlay.ShowByUser(); }
+                else overlay.HideByUser();
+            };
+            menu.Opening += delegate
+            {
+                visibilityItem.Text = I18n.T(overlay.UserHidden ? "OverlayShow" : "OverlayHide");
+            };
+            menu.Items.Add(visibilityItem);
             menu.Items.Add(I18n.T("RefreshNow"), null, delegate { RefreshNow(); });
             updateItem = new ToolStripMenuItem(UpdateMenuText());
             updateItem.Click += delegate { CheckForUpdates(); };
@@ -275,7 +289,7 @@ namespace CodexRateMonitorNative
                     " retry_in_s=" + refreshScheduler.RetryDelay(now).ToString("0", CultureInfo.InvariantCulture));
                 UpdateTrayText();
             }
-            if (settings.OverlayMode == "desktop")
+            if (settings.OverlayMode == "desktop" || overlay.TaskDrawerExpanded)
             {
                 overlay.EnsureDesktopVisible();
             }
@@ -286,8 +300,6 @@ namespace CodexRateMonitorNative
                 else
                     overlay.Hide();
             }
-
-            UpdateTaskPanelVisibility();
 
             if (!appServer.IsRunning && !authDead && now >= nextStartAttempt)
             {
@@ -1214,7 +1226,7 @@ namespace CodexRateMonitorNative
         }
     }
 
-    internal sealed class OverlayForm : Form
+    internal sealed partial class OverlayForm : Form
     {
         private readonly ToolTip usageHint = new ToolTip { ShowAlways = true, AutoPopDelay = 10000 };
         private MonitorSettings settings;
@@ -1249,7 +1261,7 @@ namespace CodexRateMonitorNative
 
         private void UpdateUsageHint()
         {
-            usageHint.SetToolTip(this, taskToggleHover
+            usageHint.SetToolTip(this, hideButtonHover ? I18n.T("OverlayHideHint") : taskToggleHover
                 ? I18n.T(taskPanelExpanded ? "TasksCollapseHint" : "TasksExpandHint") : quotaHint);
         }
 
@@ -1268,15 +1280,6 @@ namespace CodexRateMonitorNative
         // in desktop mode (no pin toggle anymore).
         public event Action<int, int> DesktopLayoutChanged;
         public event Action TasksToggleRequested;
-
-        public void SetTaskSummary(string summary, bool expanded)
-        {
-            if (taskSummary == summary && taskPanelExpanded == expanded) return;
-            taskSummary = summary;
-            taskPanelExpanded = expanded;
-            UpdateUsageHint();
-            RefreshSurface();
-        }
 
         public new void Hide()
         {
@@ -1326,7 +1329,7 @@ namespace CodexRateMonitorNative
                 // Attach mode is click-through so it never steals focus from the
                 // ChatGPT/Codex window. Desktop mode needs mouse interaction for
                 // the pin button and dragging, so it drops WS_EX_TRANSPARENT.
-                if (overlayMode != "desktop")
+                if (!IsDesktopPresentation)
                     cp.ExStyle |= WS_EX_TRANSPARENT;
                 return cp;
             }
@@ -1338,13 +1341,15 @@ namespace CodexRateMonitorNative
             string newMode = string.IsNullOrEmpty(value.OverlayMode) ? "desktop" : value.OverlayMode;
             bool modeChanged = overlayMode != newMode;
             overlayMode = newMode;
+            bool drawerWasExpanded = taskPanelExpanded;
+            ResetDrawerSettings(modeChanged);
 
             // WinForms BackColor rejects alpha on a Form. The layered bitmap,
             // not this GDI fallback color, owns every theme alpha channel.
             Color background = ColorTools.Parse(settings.Style.Background);
             BackColor = Color.FromArgb(255, background.R, background.G, background.B);
 
-            if (modeChanged)
+            if (modeChanged || drawerWasExpanded != taskPanelExpanded)
             {
                 dragging = false;
                 taskTogglePressed = false;
@@ -1360,7 +1365,7 @@ namespace CodexRateMonitorNative
 
             UpdateOverlayLayout();
 
-            if (overlayMode == "desktop" && IsHandleCreated && NativeMethods.IsWindowVisible(Handle))
+            if (IsDesktopPresentation && IsHandleCreated && NativeMethods.IsWindowVisible(Handle))
                 ShowDesktop();
             RefreshSurface();
         }
@@ -1377,20 +1382,16 @@ namespace CodexRateMonitorNative
 
         private void UpdateOverlaySize()
         {
-            Size pixels = OverlayRenderer.GetSnapshotPixelSize(settings, snapshot, ShowCreditsBadge, overlayDpi);
-            if (Size != pixels)
-            {
-                // Form.SetBoundsCore caps Size at the screen's tracking limit.
-                // Keep this custom layered window's bounds equal to its bitmap,
-                // including large user scales on a small monitor.
-                if (IsHandleCreated)
-                    NativeMethods.SetWindowPos(Handle, IntPtr.Zero, 0, 0, pixels.Width, pixels.Height,
-                        NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE);
-                else
-                    Size = pixels;
-            }
-            if (desktopLocationInitialized && overlayMode == "desktop")
-                Location = ClampLocationToScreen(Location);
+            Size pixels = GetComposedPixelSize();
+            // A visible layered window must receive its new pixels and native
+            // dimensions together. UpdateLayeredWindow commits both after the
+            // bitmap is ready, also avoiding Form's maximum tracking-size cap.
+            if (!IsHandleCreated && Size != pixels) Size = pixels;
+            Point location = pendingSurfaceLocation ?? Location;
+            if (taskPanelExpanded)
+                pendingSurfaceLocation = ClampDrawerLocation(location);
+            else if (desktopLocationInitialized && overlayMode == "desktop")
+                pendingSurfaceLocation = ClampLocationToScreen(location);
         }
 
         protected override void OnHandleCreated(EventArgs e)
@@ -1417,7 +1418,7 @@ namespace CodexRateMonitorNative
             base.OnDpiChanged(e);
             bool sameScreen = Screen.FromRectangle(Bounds).DeviceName ==
                 Screen.FromRectangle(e.SuggestedRectangle).DeviceName;
-            ApplyDpi(e.DeviceDpiNew, overlayMode == "desktop" && sameScreen
+            ApplyDpi(e.DeviceDpiNew, IsDesktopPresentation && sameScreen
                 ? Location : e.SuggestedRectangle.Location);
             if (dragging)
                 dragOffset = new Point(Control.MousePosition.X - Left, Control.MousePosition.Y - Top);
@@ -1431,9 +1432,10 @@ namespace CodexRateMonitorNative
             try
             {
                 overlayDpi = Math.Max(96, dpi);
-                Location = location;
+                if (IsHandleCreated) pendingSurfaceLocation = location;
+                else Location = location;
                 UpdateOverlaySize();
-                if (overlayMode == "attach" && attachedWindow != IntPtr.Zero)
+                if (overlayMode == "attach" && !taskPanelExpanded && attachedWindow != IntPtr.Zero)
                     AttachTo(attachedWindow);
                 RefreshSurface();
             }
@@ -1493,13 +1495,14 @@ namespace CodexRateMonitorNative
             UpdateOverlaySize();
             // Native attachment uses ShowWindow rather than Form.Show(), so
             // WinForms' managed Visible flag can lag the actual window state.
-            if (overlayMode == "attach" && attachedWindow != IntPtr.Zero &&
+            if (overlayMode == "attach" && !taskPanelExpanded && attachedWindow != IntPtr.Zero &&
                 IsHandleCreated && NativeMethods.IsWindowVisible(Handle))
                 AttachTo(attachedWindow);
         }
 
         public void AttachTo(IntPtr codexWindow)
         {
+            if (userHidden || taskPanelExpanded) return;
             NativeMethods.RECT rect;
             if (!NativeMethods.GetWindowRect(codexWindow, out rect))
             {
@@ -1511,27 +1514,34 @@ namespace CodexRateMonitorNative
             // The target may itself be DPI-unaware, so its window DPI is not
             // necessarily the effective DPI of the monitor hosting it.
             int dpi = DisplayDpi.ForWindowMonitor(codexWindow, Handle);
-            if (overlayDpi != dpi)
+            bool dpiChanged = overlayDpi != dpi;
+            if (dpiChanged)
             {
                 overlayDpi = dpi;
                 UpdateOverlaySize();
-                RefreshSurface();
             }
             int inset = (int)Math.Round(12d * overlayDpi / 96d);
+            Size pixels = GetComposedPixelSize();
 
             int x;
             int y;
             if (settings.Position == "bottom-right")
             {
-                x = rect.Right - Width - inset;
-                y = rect.Bottom - Height - inset;
+                x = rect.Right - pixels.Width - inset;
+                y = rect.Bottom - pixels.Height - inset;
             }
             else
             {
-                x = rect.Left + ((rect.Right - rect.Left) - Width) / 2;
+                x = rect.Left + ((rect.Right - rect.Left) - pixels.Width) / 2;
                 y = rect.Top + (int)Math.Round(4d * overlayDpi / 96d);
             }
 
+            if (dpiChanged || Size != pixels || !NativeMethods.IsWindowVisible(Handle))
+            {
+                pendingSurfaceLocation = new Point(x, y);
+                RefreshSurface();
+            }
+            else pendingSurfaceLocation = null;
             NativeMethods.SetWindowPos(
                 Handle,
                 NativeMethods.HWND_TOPMOST,
@@ -1539,7 +1549,7 @@ namespace CodexRateMonitorNative
                 y,
                 Width,
                 Height,
-                NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW);
+                NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW);
             if (!Visible)
                 NativeMethods.ShowWindow(Handle, NativeMethods.SW_SHOWNOACTIVATE);
         }
@@ -1548,10 +1558,10 @@ namespace CodexRateMonitorNative
 
         public void EnsureDesktopVisible()
         {
-            if (overlayMode != "desktop")
+            if (userHidden || !IsDesktopPresentation)
                 return;
             PrepareDesktopLocation();
-            fullscreenVisibility.Observe(FullscreenDetector.IsFullscreenOnMonitor(Handle),
+            fullscreenVisibility.Observe(IsFullscreenAtSurface(),
                 Stopwatch.GetTimestamp());
             if (fullscreenVisibility.Suppressed)
             {
@@ -1564,16 +1574,18 @@ namespace CodexRateMonitorNative
             }
             if (!NativeMethods.IsWindowVisible(Handle))
                 ShowDesktop();
+            else if (pendingSurfaceLocation.HasValue && pendingSurfaceLocation.Value != Location)
+                RefreshSurface();
         }
 
         public void ShowDesktop()
         {
-            if (overlayMode != "desktop")
+            if (userHidden || !IsDesktopPresentation)
                 return;
             PrepareDesktopLocation();
             // Settings and tray mode changes also enter here. Check before
             // showing so startup during fullscreen never flashes the overlay.
-            fullscreenVisibility.Observe(FullscreenDetector.IsFullscreenOnMonitor(Handle),
+            fullscreenVisibility.Observe(IsFullscreenAtSurface(),
                 Stopwatch.GetTimestamp());
             if (fullscreenVisibility.Suppressed)
             {
@@ -1581,10 +1593,11 @@ namespace CodexRateMonitorNative
                 NativeMethods.ShowWindow(Handle, 0);
                 return;
             }
+            // Populate the complete surface before showing a hidden window.
+            RefreshSurface();
             if (!NativeMethods.IsWindowVisible(Handle))
                 NativeMethods.ShowWindow(Handle, NativeMethods.SW_SHOWNOACTIVATE);
             BringToFront();
-            RefreshSurface();
         }
 
         private void PrepareDesktopLocation()
@@ -1593,7 +1606,9 @@ namespace CodexRateMonitorNative
             {
                 // Display removal/resolution changes may invalidate the old
                 // position while hidden; keep it whenever it still fits.
-                Location = ClampLocationToScreen(Location);
+                Point location = pendingSurfaceLocation ?? Location;
+                Point clamped = taskPanelExpanded ? ClampDrawerLocation(location) : ClampLocationToScreen(location);
+                pendingSurfaceLocation = clamped == Location ? (Point?)null : clamped;
                 return;
             }
             // This flag is independent of visibility: hiding for fullscreen
@@ -1610,7 +1625,7 @@ namespace CodexRateMonitorNative
         // like desktop lyric overlays.
         private new void BringToFront()
         {
-            if (fullscreenVisibility.Suppressed)
+            if (userHidden || fullscreenVisibility.Suppressed)
                 return;
             NativeMethods.SetWindowPos(
                 Handle,
@@ -1623,12 +1638,12 @@ namespace CodexRateMonitorNative
 
         public void ReassertTopmost()
         {
-            if (!IsHandleCreated || !NativeMethods.IsWindowVisible(Handle) || fullscreenVisibility.Suppressed)
+            if (userHidden || !IsHandleCreated || !NativeMethods.IsWindowVisible(Handle) || fullscreenVisibility.Suppressed)
             {
                 if (glass != null) glass.Hide();
                 return;
             }
-            if (overlayMode == "desktop") BringToFront();
+            if (IsDesktopPresentation) BringToFront();
         }
 
         private void SaveDesktopLocation()
@@ -1654,15 +1669,16 @@ namespace CodexRateMonitorNative
                 Rectangle area = Screen.PrimaryScreen != null
                     ? Screen.PrimaryScreen.WorkingArea
                     : Screen.GetBounds(Point.Empty);
+                Size pixels = GetComposedPixelSize();
                 desired = new Point(
-                    area.Left + (area.Width - Width) / 2,
-                    area.Bottom - Height - (int)Math.Round(16d * overlayDpi / 96d));
+                    area.Left + (area.Width - pixels.Width) / 2,
+                    area.Bottom - pixels.Height - (int)Math.Round(16d * overlayDpi / 96d));
             }
             // Clamp to the full screen bounds (which includes the taskbar region) so the
             // overlay can be parked on top of the taskbar; it only prevents the
             // overlay from being dragged completely off-screen. Covering the
             // taskbar is intentional — both states are topmost.
-            return ClampLocationToScreen(desired);
+            return taskPanelExpanded ? ClampDrawerLocation(desired) : ClampLocationToScreen(desired);
         }
 
         private Point ClampLocationToScreen(Point desired)
@@ -1678,8 +1694,9 @@ namespace CodexRateMonitorNative
                     break;
                 }
             }
-            int x = Math.Max(area.Left, Math.Min(desired.X, area.Right - Width));
-            int y = Math.Max(area.Top, Math.Min(desired.Y, area.Bottom - Height));
+            Size pixels = GetComposedPixelSize();
+            int x = Math.Max(area.Left, Math.Min(desired.X, area.Right - pixels.Width));
+            int y = Math.Max(area.Top, Math.Min(desired.Y, area.Bottom - pixels.Height));
             return new Point(x, y);
         }
 
@@ -1700,58 +1717,70 @@ namespace CodexRateMonitorNative
         protected override void OnMouseDown(MouseEventArgs e)
         {
             base.OnMouseDown(e);
-            if (overlayMode != "desktop" || e.Button != MouseButtons.Left)
+            if (!IsDesktopPresentation || e.Button != MouseButtons.Left) return;
+            if (TaskToggleRenderer.HideButtonPixelBounds(SurfaceSettings, snapshot, resetCredits, overlayDpi).Contains(e.Location))
+            {
+                hideButtonPressed = true;
+                Capture = true;
                 return;
-            if (TaskToggleRenderer.PixelBounds(settings, snapshot, resetCredits, overlayDpi).Contains(e.Location))
+            }
+            if (TaskToggleRenderer.PixelBounds(SurfaceSettings, snapshot, resetCredits, overlayDpi).Contains(e.Location))
             {
                 taskTogglePressed = true;
                 Capture = true;
                 return;
             }
-            // Quota cards and the mascot remain draggable; the footer opens tasks.
+            if (GetTaskDrawerPixelBounds().Contains(e.Location)) return;
             dragging = true;
-            dragOffset = new Point(
-                Control.MousePosition.X - Location.X,
-                Control.MousePosition.Y - Location.Y);
+            dragOffset = new Point(Control.MousePosition.X - Location.X, Control.MousePosition.Y - Location.Y);
             Capture = true;
         }
 
         protected override void OnMouseMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
-            if (overlayMode != "desktop")
-                return;
-            bool overToggle = TaskToggleRenderer.PixelBounds(settings, snapshot, resetCredits, overlayDpi).Contains(e.Location);
-            if (taskToggleHover != overToggle)
+            if (!IsDesktopPresentation) return;
+            bool overHide = TaskToggleRenderer.HideButtonPixelBounds(SurfaceSettings, snapshot, resetCredits, overlayDpi).Contains(e.Location);
+            bool overToggle = !overHide && TaskToggleRenderer.PixelBounds(SurfaceSettings, snapshot, resetCredits, overlayDpi).Contains(e.Location);
+            if (taskToggleHover != overToggle || hideButtonHover != overHide)
             {
                 taskToggleHover = overToggle;
+                hideButtonHover = overHide;
                 UpdateUsageHint();
             }
-            Cursor = overToggle ? Cursors.Hand : Cursors.SizeAll;
+            Cursor = overToggle || overHide ? Cursors.Hand : GetTaskDrawerPixelBounds().Contains(e.Location)
+                ? Cursors.Default : Cursors.SizeAll;
             if (dragging)
             {
-                Point raw = new Point(
-                    Control.MousePosition.X - dragOffset.X,
-                    Control.MousePosition.Y - dragOffset.Y);
-                // Keep the overlay on screen (it may sit over the taskbar by design).
-                Location = ClampLocationToScreen(raw);
+                Point raw = new Point(Control.MousePosition.X - dragOffset.X, Control.MousePosition.Y - dragOffset.Y);
+                Location = taskPanelExpanded ? ClampDrawerLocation(raw) : ClampLocationToScreen(raw);
             }
         }
 
         protected override void OnMouseUp(MouseEventArgs e)
         {
             base.OnMouseUp(e);
-            if (overlayMode != "desktop")
+            if (!IsDesktopPresentation) return;
+            if (hideButtonPressed)
+            {
+                hideButtonPressed = false;
+                Capture = false;
+                if (e.Button == MouseButtons.Left &&
+                    TaskToggleRenderer.HideButtonPixelBounds(SurfaceSettings, snapshot, resetCredits, overlayDpi).Contains(e.Location))
+                    HideByUser();
                 return;
+            }
             if (taskTogglePressed)
             {
                 taskTogglePressed = false;
                 Capture = false;
                 if (e.Button == MouseButtons.Left &&
-                    TaskToggleRenderer.PixelBounds(settings, snapshot, resetCredits, overlayDpi).Contains(e.Location))
+                    TaskToggleRenderer.PixelBounds(SurfaceSettings, snapshot, resetCredits, overlayDpi).Contains(e.Location) &&
+                    !TaskToggleRenderer.HideButtonPixelBounds(SurfaceSettings, snapshot, resetCredits, overlayDpi).Contains(e.Location))
                 {
                     Action handler = TasksToggleRequested;
                     if (handler != null) handler();
+                    else ToggleTaskDrawer();
                 }
                 return;
             }
@@ -1759,20 +1788,21 @@ namespace CodexRateMonitorNative
             {
                 dragging = false;
                 Capture = false;
-                SaveDesktopLocation();
+                if (taskPanelExpanded) collapsedLocation = Location;
+                if (overlayMode == "desktop") SaveDesktopLocation();
             }
         }
 
         protected override void OnMouseCaptureChanged(EventArgs e)
         {
             base.OnMouseCaptureChanged(e);
-            if (!Capture) { taskTogglePressed = false; dragging = false; }
+            if (!Capture) { taskTogglePressed = hideButtonPressed = dragging = false; }
         }
 
         protected override void OnMouseLeave(EventArgs e)
         {
             base.OnMouseLeave(e);
-            taskToggleHover = false;
+            taskToggleHover = hideButtonHover = false;
             UpdateUsageHint();
         }
 
@@ -1792,24 +1822,38 @@ namespace CodexRateMonitorNative
 
         private void RefreshSurface()
         {
-            if (!IsHandleCreated || IsDisposed || presentingSurface || creatingSurfaceHandle)
+            if (!IsHandleCreated || IsDisposed || userHidden || presentingSurface || creatingSurfaceHandle)
                 return;
             presentingSurface = true;
             try
             {
-                if (glass != null)
-                    glass.Update(OverlayRenderer.GetPanelPixelBounds(settings, snapshot, resetCredits, overlayDpi),
-                        settings.Style.CornerRadius * OverlayRenderer.GetScale(settings, overlayDpi),
-                        settings.Style.Backdrop, ColorTools.Parse(settings.Style.BackdropTint));
-                using (Bitmap bitmap = OverlayRenderer.CreateBitmapWithBackdrop(settings, snapshot,
-                    resetCredits, status, overlayDpi, glass != null && glass.RequiresOpaqueFallback))
+                if (glass != null) glass.SuspendSynchronization();
+                bool fallback;
+                try
                 {
-                    using (Graphics graphics = Graphics.FromImage(bitmap))
-                        TaskToggleRenderer.Paint(graphics, settings, snapshot, resetCredits, overlayDpi,
-                            taskSummary, taskPanelExpanded);
-                    LayeredWindowSurface.Present(Handle, bitmap, settings.Style.Opacity);
+                    if (glass != null)
+                        glass.Update(GetComposedPanelBounds(),
+                            settings.Style.CornerRadius * OverlayRenderer.GetScale(settings, overlayDpi),
+                            settings.Style.Backdrop, ColorTools.Parse(settings.Style.BackdropTint));
+                    fallback = glass != null && glass.RequiresOpaqueFallback;
+                    Point location = pendingSurfaceLocation ?? Location;
+                    if (taskPanelExpanded) location = ClampDrawerLocation(location);
+                    using (Bitmap bitmap = CreateComposedBitmap(fallback))
+                    {
+                        LayeredWindowSurface.PresentAt(Handle, bitmap, settings.Style.Opacity, location);
+                        pendingSurfaceLocation = null;
+                        surfacePresentations++;
+                    }
                 }
-                if (glass != null) glass.Synchronize();
+                finally { if (glass != null) glass.ResumeSynchronization(); }
+                // A mode/environment change can alter fallback while the native
+                // companion resumes. Resolve it once without a recursive paint.
+                if (glass != null && fallback != glass.RequiresOpaqueFallback)
+                    using (Bitmap bitmap = CreateComposedBitmap(glass.RequiresOpaqueFallback))
+                    {
+                        LayeredWindowSurface.Present(Handle, bitmap, settings.Style.Opacity);
+                        surfacePresentations++;
+                    }
             }
             finally { presentingSurface = false; }
         }
@@ -1817,9 +1861,8 @@ namespace CodexRateMonitorNative
         protected override void OnPaint(PaintEventArgs e)
         {
             base.OnPaint(e);
-            OverlayRenderer.Paint(e.Graphics, settings, snapshot, resetCredits, status, overlayDpi);
-            TaskToggleRenderer.Paint(e.Graphics, settings, snapshot, resetCredits, overlayDpi,
-                taskSummary, taskPanelExpanded);
+            using (Bitmap bitmap = CreateComposedBitmap(glass != null && glass.RequiresOpaqueFallback))
+                e.Graphics.DrawImageUnscaled(bitmap, Point.Empty);
         }
     }
 

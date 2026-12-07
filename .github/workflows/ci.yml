@@ -60,6 +60,11 @@ jobs:
         shell: pwsh
         run: ./scripts/test-task-panel.ps1 -CaptureDirectory .build/task-previews
 
+      - name: Verify stable task updates and completion notifications
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: pwsh
+        run: ./scripts/test-task-notifications.ps1
+
       - name: Verify native glass, alpha backgrounds and fallback
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: pwsh

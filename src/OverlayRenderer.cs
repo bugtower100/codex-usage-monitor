@@ -111,6 +111,7 @@ namespace CodexRateMonitorNative
         private CountdownSettings countdown;
         private DateTimeOffset now;
         private bool readableFallback;
+        private float panelExtension;
 
         public static Size GetLogicalSize(MonitorSettings settings, bool credits)
         {
@@ -165,11 +166,19 @@ namespace CodexRateMonitorNative
         public static Bitmap CreateBitmapWithBackdrop(MonitorSettings settings, RateSnapshot snapshot,
             ResetCreditsInfo credits, string status, int dpi, bool readableFallback)
         {
+            return CreateBitmapWithTaskDrawer(settings, snapshot, credits, status, dpi, readableFallback, 0);
+        }
+
+        public static Bitmap CreateBitmapWithTaskDrawer(MonitorSettings settings, RateSnapshot snapshot,
+            ResetCreditsInfo credits, string status, int dpi, bool readableFallback, int drawerPixels)
+        {
+            drawerPixels = Math.Max(0, drawerPixels);
             OverlayRenderer renderer = CreateRenderer(settings, snapshot, credits, status);
             renderer.readableFallback = readableFallback;
             float scale = GetScale(settings, dpi);
+            renderer.panelExtension = drawerPixels / scale;
             Size size = new Size((int)Math.Round(renderer.layout.TotalSize.Width * scale),
-                (int)Math.Round(renderer.layout.TotalSize.Height * scale));
+                (int)Math.Round(renderer.layout.TotalSize.Height * scale) + drawerPixels);
             var bitmap = new Bitmap(size.Width, size.Height, PixelFormat.Format32bppPArgb);
             try
             {
@@ -228,6 +237,7 @@ namespace CodexRateMonitorNative
 
             float radius = (float)settings.Style.CornerRadius;
             RectangleF panel = layout.PanelBounds;
+            panel.Height += panelExtension;
 
             // The header remains transparent around the local image. Only the
             // panel below it receives the configured outer background.
@@ -534,8 +544,22 @@ namespace CodexRateMonitorNative
         [DllImport("user32.dll", SetLastError = true)] private static extern bool UpdateLayeredWindow(
             IntPtr window, IntPtr destinationDc, IntPtr destination, ref Size size,
             IntPtr sourceDc, ref Point source, uint colorKey, ref Blend blend, uint flags);
+        [DllImport("user32.dll", EntryPoint = "UpdateLayeredWindow", SetLastError = true)]
+        private static extern bool UpdateLayeredWindowAt(
+            IntPtr window, IntPtr destinationDc, ref Point destination, ref Size size,
+            IntPtr sourceDc, ref Point source, uint colorKey, ref Blend blend, uint flags);
 
         public static void Present(IntPtr window, Bitmap bitmap, double opacity)
+        {
+            PresentCore(window, bitmap, opacity, null);
+        }
+
+        public static void PresentAt(IntPtr window, Bitmap bitmap, double opacity, System.Drawing.Point location)
+        {
+            PresentCore(window, bitmap, opacity, location);
+        }
+
+        private static void PresentCore(IntPtr window, Bitmap bitmap, double opacity, System.Drawing.Point? location)
         {
             // WinForms can clear its own layering style when Opacity is 1,
             // notably after handle creation. Restore our per-pixel surface.
@@ -580,8 +604,16 @@ namespace CodexRateMonitorNative
                 var blend = new Blend { Opacity = (byte)Math.Round(opacity * 255d), AlphaFormat = 1 };
                 // Opacity is combined with per-pixel alpha here. Form.Opacity
                 // uses SetLayeredWindowAttributes, which conflicts with this API.
-                if (!UpdateLayeredWindow(window, screenDc, IntPtr.Zero, ref size,
-                    memoryDc, ref source, 0, ref blend, 2))
+                bool updated;
+                if (location.HasValue)
+                {
+                    var destination = new Point { X = location.Value.X, Y = location.Value.Y };
+                    updated = UpdateLayeredWindowAt(window, screenDc, ref destination, ref size,
+                        memoryDc, ref source, 0, ref blend, 2);
+                }
+                else updated = UpdateLayeredWindow(window, screenDc, IntPtr.Zero, ref size,
+                    memoryDc, ref source, 0, ref blend, 2);
+                if (!updated)
                     throw new Win32Exception(Marshal.GetLastWin32Error());
             }
             finally

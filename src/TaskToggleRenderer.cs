@@ -2,6 +2,7 @@ using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
+using System.Globalization;
 
 namespace CodexRateMonitorNative
 {
@@ -25,6 +26,51 @@ namespace CodexRateMonitorNative
                 logical.Width * scale, logical.Height * scale));
         }
 
+        public static Rectangle HideButtonPixelBounds(MonitorSettings settings, RateSnapshot snapshot,
+            ResetCreditsInfo credits, int dpi)
+        {
+            RectangleF bounds = LogicalBounds(settings, snapshot, credits);
+            if (bounds.IsEmpty) return Rectangle.Empty;
+            float scale = OverlayRenderer.GetScale(settings, dpi);
+            return Rectangle.Round(new RectangleF((bounds.Right - 30) * scale,
+                (bounds.Top + 2) * scale, 26 * scale, (bounds.Height - 4) * scale));
+        }
+
+        private static string FitSummary(Graphics graphics, string summary, Font font, StringFormat format, float width)
+        {
+            summary = (summary ?? "").Replace('\r', ' ').Replace('\n', ' ');
+            if (graphics.MeasureString(summary, font, int.MaxValue, format).Width <= width) return summary;
+            // Keep an ordinary full token count even when a narrow strip cannot
+            // also show its status. Complete details remain in the drawer.
+            int separator = summary.LastIndexOf(" · ", StringComparison.Ordinal);
+            if (separator >= 0 && summary.EndsWith(" Token", StringComparison.Ordinal))
+            {
+                string tokens = summary.Substring(separator + 3);
+                if (graphics.MeasureString(tokens, font, int.MaxValue, format).Width <= width)
+                    return tokens;
+            }
+            return Ellipsize(graphics, summary, font, format, width);
+        }
+
+        private static string Ellipsize(Graphics graphics, string text, Font font, StringFormat format, float width)
+        {
+            if (width <= 0) return "";
+            if (graphics.MeasureString(text, font, int.MaxValue, format).Width <= width) return text;
+            if (graphics.MeasureString("…", font, int.MaxValue, format).Width > width) return "";
+            int[] elements = StringInfo.ParseCombiningCharacters(text);
+            int low = 0, high = elements.Length;
+            while (low < high)
+            {
+                int middle = (low + high + 1) / 2;
+                int end = middle == elements.Length ? text.Length : elements[middle];
+                if (graphics.MeasureString(text.Substring(0, end) + "…", font, int.MaxValue, format).Width <= width)
+                    low = middle;
+                else high = middle - 1;
+            }
+            int count = low == elements.Length ? text.Length : elements[low];
+            return text.Substring(0, count).TrimEnd() + "…";
+        }
+
         public static void Paint(Graphics graphics, MonitorSettings settings, RateSnapshot snapshot,
             ResetCreditsInfo credits, int dpi, string summary, bool expanded)
         {
@@ -45,16 +91,23 @@ namespace CodexRateMonitorNative
                 float fontSize = (float)Math.Max(10, Math.Min(13, settings.Style.ResetFontSize));
                 using (var font = new Font(settings.Style.FontFamily, fontSize, FontStyle.Regular, GraphicsUnit.Pixel))
                 using (var brush = new SolidBrush(text))
-                using (var format = new StringFormat(StringFormat.GenericDefault))
+                using (var format = new StringFormat(StringFormat.GenericTypographic))
                 {
                     format.LineAlignment = StringAlignment.Center;
                     format.FormatFlags = StringFormatFlags.NoWrap;
-                    format.Trimming = StringTrimming.EllipsisCharacter;
-                    graphics.DrawString(summary ?? I18n.Translate("TasksMenu", settings.Language), font,
-                        brush, new RectangleF(bounds.X + 10, bounds.Y + 2,
-                            Math.Max(1, bounds.Width - 40), bounds.Height - 2), format);
+                    var textBounds = new RectangleF(bounds.X + 10, bounds.Y + 2,
+                        Math.Max(1, bounds.Width - 72), bounds.Height - 2);
+                    string fitted = FitSummary(graphics, summary ?? I18n.Translate("TasksMenu", settings.Language),
+                        font, format, textBounds.Width);
+                    GraphicsState textState = graphics.Save();
+                    try
+                    {
+                        graphics.SetClip(textBounds, CombineMode.Intersect);
+                        graphics.DrawString(fitted, font, brush, textBounds, format);
+                    }
+                    finally { graphics.Restore(textState); }
                 }
-                float cx = bounds.Right - 17;
+                float cx = bounds.Right - 46;
                 float cy = bounds.Top + bounds.Height / 2 + 1;
                 float direction = expanded ? -1 : 1;
                 using (var pen = new Pen(text, 1.6f))
@@ -66,7 +119,12 @@ namespace CodexRateMonitorNative
                         new PointF(cx, cy + direction * 2),
                         new PointF(cx + 4, cy - direction * 2)
                     });
+                    float hideX = bounds.Right - 17;
+                    graphics.DrawLine(pen, hideX - 4, cy, hideX + 4, cy);
                 }
+                using (var separator = new Pen(Color.FromArgb(65, muted), 1))
+                    graphics.DrawLine(separator, bounds.Right - 32, bounds.Top + 7,
+                        bounds.Right - 32, bounds.Bottom - 5);
             }
             finally { graphics.Restore(saved); }
         }

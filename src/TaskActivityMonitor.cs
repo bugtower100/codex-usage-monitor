@@ -77,11 +77,21 @@ namespace CodexRateMonitorNative
         public TaskTokenUsage TurnTokens { get; set; }
         public List<TaskPlanStep> Plan { get; set; }
         public bool HasLimitedHistory { get; set; }
+        public string Key
+        {
+            get { return Id + "\n" + (!String.IsNullOrEmpty(TurnId) ? TurnId : StartedAtUtc.HasValue
+                ? "@" + StartedAtUtc.Value.UtcDateTime.Ticks.ToString(CultureInfo.InvariantCulture) : "@unknown"); }
+        }
+        internal bool HasTurnRecord { get; set; }
+        internal bool TokenHistoryIncomplete { get; set; }
+        internal bool AccountingReset { get; set; }
+        internal Dictionary<DateTime, long> DailyTokens { get; set; }
 
         public TaskActivity()
         {
             Id = TurnId = Title = ProjectName = WorkingDirectory = Model = Source = AgentRole = ParentThreadId = "";
             Plan = new List<TaskPlanStep>();
+            DailyTokens = new Dictionary<DateTime, long>();
         }
 
         public TaskActivity Clone()
@@ -91,6 +101,7 @@ namespace CodexRateMonitorNative
             copy.LastTokens = LastTokens == null ? null : LastTokens.Clone();
             copy.TurnTokens = TurnTokens == null ? null : TurnTokens.Clone();
             copy.Plan = Plan.Select(p => p.Clone()).ToList();
+            copy.DailyTokens = new Dictionary<DateTime, long>(DailyTokens);
             return copy;
         }
     }
@@ -106,6 +117,15 @@ namespace CodexRateMonitorNative
     internal sealed class TaskActivitySnapshot
     {
         public List<TaskActivity> Tasks { get; set; }
+        public TaskActivity Current { get; set; }
+        public List<TaskActivity> Recent { get; set; }
+        public long? WeekTokens { get; set; }
+        public long? MonthTokens { get; set; }
+        public long? MaxTaskTokens { get; set; }
+        public DateTime WeekStartLocal { get; set; }
+        public DateTime MonthStartLocal { get; set; }
+        public bool StatisticsPartial { get; set; }
+        public bool StatisticsLoading { get; set; }
         public DateTimeOffset ScannedAtUtc { get; set; }
         public string SourceDirectory { get; set; }
         public bool IsAvailable { get; set; }
@@ -115,14 +135,16 @@ namespace CodexRateMonitorNative
 
         public TaskActivitySnapshot()
         {
-            Tasks = new List<TaskActivity>(); Changes = new List<TaskActivityChange>();
-            SourceDirectory = ""; StatusCode = "missing";
+            Tasks = new List<TaskActivity>(); Recent = new List<TaskActivity>(); Changes = new List<TaskActivityChange>();
+            SourceDirectory = ""; StatusCode = "missing"; StatisticsPartial = true;
         }
 
         public TaskActivitySnapshot Clone()
         {
             var copy = (TaskActivitySnapshot)MemberwiseClone();
             copy.Tasks = Tasks.Select(t => t.Clone()).ToList();
+            copy.Current = Current == null ? null : Current.Clone();
+            copy.Recent = Recent.Select(t => t.Clone()).ToList();
             copy.Changes = Changes.Select(c => new TaskActivityChange {
                 Task = c.Task.Clone(), PreviousState = c.PreviousState, State = c.State, Kind = c.Kind }).ToList();
             return copy;
@@ -140,13 +162,65 @@ namespace CodexRateMonitorNative
         private bool completeHistory;
         private bool recordTimestampKnown;
         private string waitingCallId = "";
+        private string pendingTitle = "";
+        private bool hasTurnTitle;
+        private readonly TimeZoneInfo localZone;
+        private readonly bool keepRecentTurns;
+        private readonly List<TaskActivity> previousTurns = new List<TaskActivity>();
+        public event Action<TaskActivity> TurnUpdated;
+        public event Action<TaskActivity, TaskActivityState> Transition;
+        public bool HasUnattributedUsage { get; private set; }
+        public bool HasSessionIdentity { get; private set; }
         public TaskActivity Activity { get; private set; }
         public int InvalidRecords { get; private set; }
 
-        public TaskLogParser(string fallbackId, bool fromBeginning)
+        public TaskLogParser(string fallbackId, bool fromBeginning) : this(fallbackId, fromBeginning, TimeZoneInfo.Local) { }
+        internal TaskLogParser(string fallbackId, bool fromBeginning, TimeZoneInfo zone)
+            : this(fallbackId, fromBeginning, zone, true) { }
+        internal TaskLogParser(string fallbackId, bool fromBeginning, TimeZoneInfo zone, bool keepRecent)
         {
             Activity = new TaskActivity { Id = fallbackId, HasLimitedHistory = !fromBeginning };
-            completeHistory = fromBeginning;
+            completeHistory = fromBeginning; localZone = zone; keepRecentTurns = keepRecent;
+        }
+
+        public IEnumerable<TaskActivity> GetTurns()
+        { return ReadTurns().Select(t => t.Clone()); }
+
+        // References stay inside the single monitor worker. Only the selected
+        // display rows are copied into the publicly readable snapshot.
+        internal IEnumerable<TaskActivity> ReadTurns()
+        {
+            foreach (TaskActivity turn in previousTurns) yield return turn;
+            if (Activity.HasTurnRecord) yield return Activity;
+        }
+
+        private void PublishTurn()
+        {
+            if (Activity.HasTurnRecord && TurnUpdated != null) TurnUpdated(Activity.Clone());
+        }
+
+        private void BeginTurn(string turnId, DateTimeOffset at)
+        {
+            TaskActivity old = Activity;
+            if (old.HasTurnRecord)
+            {
+                if (!IsTerminal(old.State)) old.State = TaskActivityState.Stale;
+                PublishTurn();
+                if (keepRecentTurns)
+                {
+                    previousTurns.RemoveAll(t => t.Key == old.Key);
+                    previousTurns.Add(old.Clone());
+                    if (previousTurns.Count > 5) previousTurns.RemoveAt(0);
+                }
+            }
+            turnBaseline = old.Tokens == null ? (completeHistory ? TaskTokenUsage.Zero() : null) : old.Tokens.Clone();
+            Activity = new TaskActivity { Id = old.Id, TurnId = Clean(turnId, 160), Title = pendingTitle,
+                ProjectName = old.ProjectName, WorkingDirectory = old.WorkingDirectory, Model = old.Model,
+                Source = old.Source, AgentRole = old.AgentRole, ParentThreadId = old.ParentThreadId,
+                Tokens = old.Tokens == null ? null : old.Tokens.Clone(), HasTurnRecord = true,
+                HasLimitedHistory = old.HasLimitedHistory, TokenHistoryIncomplete = turnBaseline == null || !recordTimestampKnown,
+                StartedAtUtc = recordTimestampKnown ? (DateTimeOffset?)at : null };
+            waitingCallId = pendingTitle = ""; hasTurnTitle = false;
         }
 
         public void MarkHistoryGap()
@@ -157,7 +231,10 @@ namespace CodexRateMonitorNative
             Activity.StartedAtUtc = Activity.FinishedAtUtc = Activity.TokenUpdatedAtUtc = null;
             Activity.StateObservedAtUtc = default(DateTimeOffset);
             Activity.TurnId = ""; Activity.Tokens = Activity.LastTokens = null;
-            Activity.Plan.Clear(); waitingCallId = "";
+            Activity.Plan.Clear(); Activity.DailyTokens.Clear(); Activity.Title = "";
+            waitingCallId = pendingTitle = ""; hasTurnTitle = false;
+            Activity.HasTurnRecord = false; Activity.TokenHistoryIncomplete = true;
+            HasUnattributedUsage = true; previousTurns.Clear();
         }
 
         public void ConsumeLine(string line, DateTimeOffset observedAtUtc)
@@ -168,6 +245,8 @@ namespace CodexRateMonitorNative
             {
                 var record = json.DeserializeObject(line) as Dictionary<string, object>;
                 if (record == null) return;
+                TaskActivityState beforeState = Activity.State;
+                string beforeKey = Activity.Key;
                 string type = Text(record, "type");
                 var payload = Object(record, "payload");
                 if (payload == null) return;
@@ -179,6 +258,10 @@ namespace CodexRateMonitorNative
                 }
                 else if (type == "event_msg") ReadEvent(payload, at);
                 else if (type == "response_item") ReadResponseItem(payload, at);
+                PublishTurn();
+                if (Activity.HasTurnRecord && Transition != null &&
+                    (beforeState != Activity.State || beforeKey != Activity.Key))
+                    Transition(Activity.Clone(), beforeState);
             }
             catch (ArgumentException) { InvalidRecords++; }
             catch (InvalidOperationException) { InvalidRecords++; }
@@ -188,7 +271,8 @@ namespace CodexRateMonitorNative
 
         private void ReadMetadata(Dictionary<string, object> payload, DateTimeOffset at)
         {
-            string id = Text(payload, "id"); if (id.Length > 0) Activity.Id = Clean(id, 160);
+            string id = Text(payload, "id");
+            if (id.Length > 0) { Activity.Id = Clean(id, 160); HasSessionIdentity = true; }
             ReadContext(payload);
             Activity.Source = Clean(Text(payload, "originator"), 80);
             string source = Text(payload, "source");
@@ -199,7 +283,7 @@ namespace CodexRateMonitorNative
             if (Activity.AgentRole.Length == 0) Activity.AgentRole = Clean(Text(payload, "agent_type"), 80);
             Activity.ParentThreadId = Clean(Text(payload, "parent_thread_id"), 160);
             string title = Text(payload, "title");
-            if (title.Length > 0) Activity.Title = Clean(title, 120);
+            if (title.Length > 0 && !Activity.HasTurnRecord) Activity.Title = Clean(title, 120);
             if (Activity.LastActivityUtc == default(DateTimeOffset)) Activity.LastActivityUtc = at;
         }
 
@@ -223,23 +307,18 @@ namespace CodexRateMonitorNative
             if (type == "task_started" || type == "turn_started")
             {
                 string turnId = Text(payload, "turn_id");
-                // Duplicate start notifications must not move a token baseline.
-                if (turnId.Length > 0 && turnId == Activity.TurnId && Activity.StartedAtUtc.HasValue) return;
-                if (turnId.Length == 0 || turnId != Activity.TurnId || !Activity.StartedAtUtc.HasValue)
-                {
-                    turnBaseline = Activity.Tokens == null ? (completeHistory ? TaskTokenUsage.Zero() : null) : Activity.Tokens.Clone();
-                    Activity.TurnTokens = null; Activity.LastTokens = null;
-                    Activity.StartedAtUtc = recordTimestampKnown ? (DateTimeOffset?)at : null;
-                    Activity.FinishedAtUtc = null;
-                    Activity.Plan.Clear(); waitingCallId = "";
-                }
-                Activity.TurnId = Clean(turnId, 160);
+                // Replayed starts must not move an accounting baseline or reopen a completed turn.
+                if (Activity.HasTurnRecord && ((turnId.Length > 0 && turnId == Activity.TurnId)
+                    || (turnId.Length == 0 && recordTimestampKnown && Activity.StartedAtUtc == at))) return;
+                BeginTurn(turnId, at);
                 SetState(TaskActivityState.Running, at);
             }
-            else if (type == "task_complete" || type == "turn_complete")
+            else if (type == "task_complete" || type == "turn_complete" || type == "turn_completed")
             {
                 if (!MatchesTurn(payload)) return;
-                TaskActivityState next = Object(payload, "error") != null ? TaskActivityState.Failed : TaskActivityState.Completed;
+                string status = Text(payload, "status");
+                TaskActivityState next = Object(payload, "error") != null || status == "failed" ? TaskActivityState.Failed
+                    : status == "interrupted" || status == "cancelled" ? TaskActivityState.Interrupted : TaskActivityState.Completed;
                 if (Activity.State == next) return;
                 SetState(next, at);
                 Activity.FinishedAtUtc = recordTimestampKnown ? (DateTimeOffset?)at : null; waitingCallId = "";
@@ -260,13 +339,24 @@ namespace CodexRateMonitorNative
                 var last = ReadTokens(Object(info, "last_token_usage"));
                 if (total != null)
                 {
-                    if (Activity.Tokens != null && Activity.Tokens.TotalTokens.HasValue && total.TotalTokens.HasValue
-                        && total.TotalTokens.Value < Activity.Tokens.TotalTokens.Value) turnBaseline = null;
+                    TaskTokenUsage prior = Activity.Tokens ?? turnBaseline;
+                    TaskTokenUsage delta = TaskTokenUsage.Difference(total, prior);
+                    if (!Activity.HasTurnRecord) HasUnattributedUsage = true;
+                    else if (!recordTimestampKnown || delta == null || !delta.TotalTokens.HasValue)
+                        Activity.TokenHistoryIncomplete = true;
+                    else
+                        AddDailyTokens(TimeZoneInfo.ConvertTime(at, localZone).Date, delta.TotalTokens.Value);
+                    if (Activity.Tokens != null && TaskTokenUsage.Difference(total, Activity.Tokens) == null)
+                    {
+                        turnBaseline = null; Activity.AccountingReset = true; Activity.TokenHistoryIncomplete = true;
+                    }
                     Activity.Tokens = total; // This is a snapshot, NEVER an increment.
                     Activity.TurnTokens = TaskTokenUsage.Difference(total, turnBaseline);
+                    if (Activity.HasTurnRecord && Activity.TurnTokens == null) Activity.TokenHistoryIncomplete = true;
                 }
                 if (last != null) Activity.LastTokens = last;
-                if (total != null || last != null) { Activity.TokenUpdatedAtUtc = at; Touch(at); }
+                if (total != null || last != null)
+                { Activity.TokenUpdatedAtUtc = recordTimestampKnown ? (DateTimeOffset?)at : null; Touch(at); }
             }
             else if (type == "plan_update") { ReadPlan(payload); Touch(at); }
             else if (type == "user_message")
@@ -328,11 +418,22 @@ namespace CodexRateMonitorNative
                 || type == "local_shell_call" || type == "web_search_call") Touch(at);
         }
 
+        private void AddDailyTokens(DateTime date, long value)
+        {
+            long current; Activity.DailyTokens.TryGetValue(date, out current);
+            if (value > Int64.MaxValue - current) { Activity.TokenHistoryIncomplete = true; return; }
+            Activity.DailyTokens[date] = current + value;
+            // Only this week/month are exposed. Sixty-four local dates also cover
+            // month boundaries without retaining an unbounded daily ledger.
+            if (Activity.DailyTokens.Count > 64) Activity.DailyTokens.Remove(Activity.DailyTokens.Keys.Min());
+        }
+
         private bool MatchesTurn(Dictionary<string, object> payload)
         {
             string turnId = Text(payload, "turn_id");
             if (turnId.Length > 0 && Activity.TurnId.Length > 0 && turnId != Activity.TurnId) return false;
             if (turnId.Length > 0) Activity.TurnId = Clean(turnId, 160);
+            if (!Activity.HasTurnRecord) { Activity.HasTurnRecord = true; Activity.TokenHistoryIncomplete = true; }
             return true;
         }
 
@@ -359,7 +460,11 @@ namespace CodexRateMonitorNative
                 || trimmed.StartsWith("## Annotations", StringComparison.Ordinal)) return false;
             string title = Clean(trimmed, 120);
             if (title.Length == 0) return false;
-            Activity.Title = title; return true;
+            // A submitted message can precede its task_started record. Keep it
+            // for the next turn instead of relabeling the completed task.
+            if (!Activity.HasTurnRecord || IsTerminal(Activity.State)) pendingTitle = title;
+            else if (!hasTurnTitle) { Activity.Title = title; hasTurnTitle = true; }
+            return true;
         }
 
         private void ReadPlan(Dictionary<string, object> payload)
@@ -434,8 +539,10 @@ namespace CodexRateMonitorNative
     internal sealed class TaskActivityMonitor : IDisposable
     {
         private const int MaximumFiles = 48;
-        private const int MaximumDirectories = 256;
-        private const int MaximumDiscoveredFiles = 2048;
+        private const int MaximumDirectories = 1024;
+        private const int MaximumDiscoveredFiles = 4096;
+        private const int MaximumIndexedTurns = 20000;
+        private const int MaximumHistoryReadPerScan = 4 * 1024 * 1024;
         private const int MaximumReadPerFile = 1024 * 1024;
         private const int MaximumReadPerScan = 8 * 1024 * 1024;
         private readonly object snapshotLock = new object();
@@ -445,6 +552,14 @@ namespace CodexRateMonitorNative
         private readonly HashSet<string> changedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private readonly string sessionsDirectory;
         private readonly DateTimeOffset startedAtUtc;
+        private readonly TimeZoneInfo localZone;
+        private readonly Dictionary<string, FileCursor> historyFiles = new Dictionary<string, FileCursor>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, TaskActivity> indexedTurns = new Dictionary<string, TaskActivity>(StringComparer.Ordinal);
+        private readonly Queue<string> historyQueue = new Queue<string>();
+        private readonly HashSet<string> historyQueued = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private readonly HashSet<string> notifiedTransitions = new HashSet<string>(StringComparer.Ordinal);
+        private readonly Queue<string> notificationOrder = new Queue<string>();
+        private bool discoveryLimited, historyLimited, historyIssue;
         private TaskActivitySnapshot snapshot;
         private Timer timer;
         private FileSystemWatcher watcher;
@@ -458,9 +573,11 @@ namespace CodexRateMonitorNative
         public TaskActivityMonitor() : this(DefaultCodexHome(), DateTimeOffset.UtcNow) { }
         public TaskActivityMonitor(string codexHome) : this(codexHome, DateTimeOffset.UtcNow) { }
         internal TaskActivityMonitor(string codexHome, DateTimeOffset startedUtc)
+            : this(codexHome, startedUtc, TimeZoneInfo.Local) { }
+        internal TaskActivityMonitor(string codexHome, DateTimeOffset startedUtc, TimeZoneInfo zone)
         {
             sessionsDirectory = Path.Combine(Path.GetFullPath(codexHome), "sessions");
-            startedAtUtc = startedUtc;
+            startedAtUtc = startedUtc; localZone = zone;
             snapshot = new TaskActivitySnapshot { SourceDirectory = sessionsDirectory, IsInitialScan = true };
         }
 
@@ -507,7 +624,8 @@ namespace CodexRateMonitorNative
         {
             if (Volatile.Read(ref disposed) != 0) return;
             TaskActivitySnapshot failed = GetSnapshot();
-            failed.StatusCode = "error"; failed.Changes.Clear(); failed.ScannedAtUtc = DateTimeOffset.UtcNow;
+            failed.StatusCode = "error"; failed.StatisticsPartial = true;
+            failed.Changes.Clear(); failed.ScannedAtUtc = DateTimeOffset.UtcNow;
             lock (snapshotLock) snapshot = failed;
             Action<TaskActivitySnapshot> handler = Updated;
             if (handler != null) { try { handler(failed.Clone()); } catch (InvalidOperationException) { } }
@@ -515,9 +633,11 @@ namespace CodexRateMonitorNative
 
         internal TaskActivitySnapshot ScanNow(DateTimeOffset now)
         {
-            TaskActivitySnapshot prior = GetSnapshot();
             var next = new TaskActivitySnapshot { ScannedAtUtc = now, SourceDirectory = sessionsDirectory,
                 IsInitialScan = !hasScanned, IsAvailable = Directory.Exists(sessionsDirectory) };
+            DateTime today = TimeZoneInfo.ConvertTime(now, localZone).Date;
+            next.WeekStartLocal = today.AddDays(-(((int)today.DayOfWeek + 6) % 7));
+            next.MonthStartLocal = new DateTime(today.Year, today.Month, 1);
             hasScanned = true;
             if (!next.IsAvailable) { Store(next); return next; }
             EnsureWatcher();
@@ -527,6 +647,7 @@ namespace CodexRateMonitorNative
             if (now >= nextDiscoveryUtc || Interlocked.Exchange(ref forceDiscovery, 0) != 0)
             {
                 Discover(candidates, ref partial);
+                discoveryLimited = partial;
                 nextDiscoveryUtc = now.AddSeconds(30);
             }
             var infos = new List<FileInfo>();
@@ -537,23 +658,32 @@ namespace CodexRateMonitorNative
                 {
                     var info = new FileInfo(path);
                     if (info.Exists && (info.Attributes & FileAttributes.ReparsePoint) == 0) infos.Add(info);
-                    else files.Remove(path);
+                    else
+                    {
+                        files.Remove(path);
+                        if (historyFiles.ContainsKey(path)) historyIssue = true;
+                    }
                 }
                 catch (IOException) { partial = true; }
                 catch (UnauthorizedAccessException) { partial = true; }
             }
-            infos = infos.OrderByDescending(i => i.LastWriteTimeUtc).Take(MaximumFiles).ToList();
+            infos = infos.OrderByDescending(i => i.LastWriteTimeUtc).ToList();
+            // All discovered files enter the incremental index. The 48-file limit
+            // below is only the low-latency live tail, never the statistics scope.
+            foreach (FileInfo info in infos) RegisterHistory(info);
+            infos = infos.Take(MaximumFiles).ToList();
             var selected = new HashSet<string>(infos.Select(i => i.FullName), StringComparer.OrdinalIgnoreCase);
             foreach (string old in files.Keys.Where(k => !selected.Contains(k)).ToArray()) files.Remove(old);
             int remaining = MaximumReadPerScan;
             var suppress = new HashSet<string>(StringComparer.Ordinal);
+            var transitions = new List<TaskActivityChange>();
             foreach (FileInfo info in infos)
             {
                 if (Volatile.Read(ref disposed) != 0) break;
                 FileCursor cursor;
                 if (!files.TryGetValue(info.FullName, out cursor))
                 {
-                    cursor = new FileCursor(info.FullName);
+                    cursor = new FileCursor(info.FullName, true, localZone, null);
                     files.Add(info.FullName, cursor);
                 }
                 try
@@ -562,36 +692,169 @@ namespace CodexRateMonitorNative
                     int used = cursor.Read(info, now, Math.Min(MaximumReadPerFile, remaining), out reset);
                     remaining -= used;
                     if (reset) suppress.Add(cursor.Parser.Activity.Id);
+                    transitions.AddRange(cursor.DrainTransitions());
                     if (cursor.Position < info.Length || cursor.Parser.InvalidRecords > 0) partial = true;
                 }
                 catch (IOException) { partial = true; }
                 catch (UnauthorizedAccessException) { partial = true; }
                 if (remaining <= 0) { partial = true; break; }
             }
-            // Reverts may produce more than one rollout with the same stable thread id.
-            next.Tasks = files.Values.Select(c => c.Parser.Activity.Clone())
+            next.Tasks = files.Values.Select(c => Prepare(c.Parser.Activity, now))
                 .Where(t => t.LastActivityUtc != default(DateTimeOffset))
-                .GroupBy(t => t.Id, StringComparer.Ordinal).Select(g => g.OrderByDescending(t => t.LastActivityUtc).First()).ToList();
-            var previous = prior.Tasks.ToDictionary(t => t.Id, t => t, StringComparer.Ordinal);
-            foreach (TaskActivity task in next.Tasks)
-            {
-                if (task.Title.Length == 0) task.Title = task.ProjectName.Length > 0 ? task.ProjectName : "Codex";
-                TaskActivity before; previous.TryGetValue(task.Id, out before);
-                bool terminal = TaskLogParser.IsTerminal(task.State);
-                bool attention = task.State == TaskActivityState.WaitingForInput;
-                bool isNewState = before == null || before.StateObservedAtUtc != task.StateObservedAtUtc
-                    || before.TurnId != task.TurnId || before.State != task.State;
-                bool observedLive = task.StateObservedAtUtc >= startedAtUtc && (before != null
-                    || (task.StartedAtUtc.HasValue && task.StartedAtUtc.Value >= startedAtUtc));
-                if (!next.IsInitialScan && !suppress.Contains(task.Id) && observedLive && isNewState && (terminal || attention))
-                    next.Changes.Add(new TaskActivityChange { Task = task.Clone(), PreviousState = before == null ? TaskActivityState.Unknown : before.State,
-                        State = task.State, Kind = attention ? "attention" : task.State.ToString().ToLowerInvariant() });
-                if (task.State == TaskActivityState.Running && now - task.LastActivityUtc > TimeSpan.FromMinutes(5))
-                    task.State = TaskActivityState.Stale;
-            }
-            next.Tasks = next.Tasks.OrderBy(t => Rank(t.State)).ThenByDescending(t => t.LastActivityUtc).Take(32).ToList();
-            next.StatusCode = partial ? "partial" : "ok";
+                .GroupBy(t => t.Id, StringComparer.Ordinal).Select(g => g.OrderByDescending(t => t.LastActivityUtc).First())
+                .OrderBy(t => Rank(t.State)).ThenByDescending(t => t.LastActivityUtc).Take(32).ToList();
+            AddLiveChanges(next, transitions, suppress);
+            AdvanceHistory(now);
+            PopulateDrawer(next, now, today);
+            next.StatusCode = partial || next.StatisticsPartial ? "partial" : "ok";
             Store(next); return next;
+        }
+
+        private static TaskActivity Prepare(TaskActivity source, DateTimeOffset now)
+        {
+            TaskActivity task = source.Clone();
+            if (task.Title.Length == 0) task.Title = task.ProjectName.Length > 0 ? task.ProjectName : "Codex";
+            if (task.State == TaskActivityState.Running && now - task.LastActivityUtc > TimeSpan.FromMinutes(5))
+                task.State = TaskActivityState.Stale;
+            return task;
+        }
+
+        private void AddLiveChanges(TaskActivitySnapshot next,
+            List<TaskActivityChange> transitions, HashSet<string> suppress)
+        {
+            foreach (TaskActivityChange change in transitions)
+            {
+                TaskActivity task = change.Task;
+                bool attention = task.State == TaskActivityState.WaitingForInput;
+                if (!TaskLogParser.IsTerminal(task.State) && !attention) continue;
+                // Record timestamps, rather than the last scan clock, decide
+                // whether this is live. A JSON line may be completed much later
+                // after buffering, a locked file or a bounded read backlog.
+                if (task.StateObservedAtUtc < startedAtUtc) continue;
+                if (task.TurnId.Length == 0 && !task.StartedAtUtc.HasValue) continue;
+                string key = task.Key + "\n" + task.State;
+                if (!notifiedTransitions.Add(key)) continue;
+                notificationOrder.Enqueue(key);
+                if (notificationOrder.Count > 2048) notifiedTransitions.Remove(notificationOrder.Dequeue());
+                // Seed the same dedupe set during suppressed initial/replacement
+                // reads so later live-cache churn cannot replay those events.
+                if (next.IsInitialScan || suppress.Contains(task.Id)) continue;
+                change.Task = Prepare(task, next.ScannedAtUtc);
+                change.Kind = attention ? "attention" : task.State.ToString().ToLowerInvariant();
+                next.Changes.Add(change);
+            }
+        }
+
+        private void RegisterHistory(FileInfo info)
+        {
+            FileCursor cursor;
+            if (!historyFiles.TryGetValue(info.FullName, out cursor))
+            {
+                if (historyFiles.Count >= MaximumDiscoveredFiles) { historyLimited = true; return; }
+                cursor = new FileCursor(info.FullName, false, localZone, IndexTurn);
+                historyFiles.Add(info.FullName, cursor);
+            }
+            if (!cursor.IsCurrent(info)) QueueHistory(info.FullName);
+        }
+
+        private void QueueHistory(string path)
+        { if (historyQueued.Add(path)) historyQueue.Enqueue(path); }
+
+        private void IndexTurn(TaskActivity activity)
+        {
+            TaskActivity previous;
+            if (!indexedTurns.TryGetValue(activity.Key, out previous))
+            {
+                if (indexedTurns.Count >= MaximumIndexedTurns) { historyLimited = true; return; }
+            }
+            else if (activity.LastActivityUtc < previous.LastActivityUtc) return;
+            else if (activity.LastActivityUtc == previous.LastActivityUtc && previous.TurnTokens != null
+                && activity.TurnTokens == null && !activity.AccountingReset) return;
+            // The index keeps only a short title, metadata and accounting. Tool
+            // output, full prompts and plans are not retained as history.
+            TaskActivity saved = activity.Clone();
+            saved.Plan.Clear(); saved.WorkingDirectory = ""; saved.Tokens = saved.LastTokens = null;
+            indexedTurns[activity.Key] = saved;
+        }
+
+        private void AdvanceHistory(DateTimeOffset now)
+        {
+            int remaining = MaximumHistoryReadPerScan, visited = 0;
+            // Round-robin chunks prevent one large rollout from starving the
+            // other files. This method only runs on the monitor worker thread.
+            while (historyQueue.Count > 0 && remaining > 0 && visited++ < 128)
+            {
+                if (Volatile.Read(ref disposed) != 0) return;
+                string path = historyQueue.Dequeue(); historyQueued.Remove(path);
+                FileCursor cursor = historyFiles[path];
+                try
+                {
+                    var info = new FileInfo(path);
+                    if (!info.Exists || (info.Attributes & FileAttributes.ReparsePoint) != 0)
+                    { historyIssue = true; continue; }
+                    bool reset;
+                    remaining -= cursor.Read(info, now, Math.Min(MaximumReadPerFile, remaining), out reset);
+                    if (reset || cursor.Parser.InvalidRecords > 0 || cursor.Parser.HasUnattributedUsage || cursor.HasSkippedLine
+                        || (cursor.Parser.Activity.HasTurnRecord && !cursor.Parser.HasSessionIdentity)) historyIssue = true;
+                    if (!cursor.IsCurrent(info)) QueueHistory(path);
+                }
+                catch (IOException) { historyIssue = true; }
+                catch (UnauthorizedAccessException) { historyIssue = true; }
+            }
+        }
+
+        private void PopulateDrawer(TaskActivitySnapshot next, DateTimeOffset now, DateTime today)
+        {
+            var liveKeys = new HashSet<string>(files.Values.Where(c => c.Parser.Activity.HasTurnRecord)
+                .Select(c => c.Parser.Activity.Key), StringComparer.Ordinal);
+            // This dictionary copies references only. Preparing a display row
+            // deep-clones its accounting, so do that only for the six visible
+            // rows rather than for up to 20,000 indexed turns every refresh.
+            var turns = new Dictionary<string, TaskActivity>(indexedTurns, StringComparer.Ordinal);
+            foreach (TaskActivity live in files.Values.SelectMany(c => c.Parser.ReadTurns()))
+            {
+                TaskActivity previous;
+                bool liveKnown = live.TurnTokens != null && live.TurnTokens.TotalTokens.HasValue;
+                if (!turns.TryGetValue(live.Key, out previous) || live.LastActivityUtc > previous.LastActivityUtc
+                    || (live.LastActivityUtc == previous.LastActivityUtc && liveKnown
+                        && (previous.TurnTokens == null || !previous.TurnTokens.TotalTokens.HasValue)))
+                    turns[live.Key] = live;
+            }
+            var current = turns.Where(pair => liveKeys.Contains(pair.Key) &&
+                (pair.Value.State == TaskActivityState.WaitingForInput || (pair.Value.State == TaskActivityState.Running
+                    && now - pair.Value.LastActivityUtc <= TimeSpan.FromMinutes(5))))
+                .OrderByDescending(pair => pair.Value.StartedAtUtc ?? pair.Value.StateObservedAtUtc)
+                .ThenBy(pair => pair.Key, StringComparer.Ordinal).FirstOrDefault();
+            next.Current = current.Value == null ? null : Prepare(current.Value, now);
+            next.Recent = turns.Where(pair => pair.Key != current.Key)
+                .OrderByDescending(pair => pair.Value.FinishedAtUtc ?? pair.Value.StartedAtUtc ?? pair.Value.LastActivityUtc)
+                .ThenBy(pair => pair.Key, StringComparer.Ordinal).Take(5).Select(pair => Prepare(pair.Value, now)).ToList();
+            next.StatisticsLoading = historyQueue.Count > 0;
+            next.StatisticsPartial = next.StatisticsLoading || discoveryLimited || historyLimited || historyIssue
+                || historyFiles.Values.Any(c => c.HasPendingLine)
+                || indexedTurns.Values.Any(t => t.TokenHistoryIncomplete || t.TurnTokens == null || !t.TurnTokens.TotalTokens.HasValue);
+            next.WeekTokens = SumPeriod(next, next.WeekStartLocal, today);
+            next.MonthTokens = SumPeriod(next, next.MonthStartLocal, today);
+            long? maximum = null;
+            foreach (TaskActivity task in indexedTurns.Values)
+                if (task.TurnTokens != null && task.TurnTokens.TotalTokens.HasValue
+                    && (!maximum.HasValue || task.TurnTokens.TotalTokens.Value > maximum.Value))
+                    maximum = task.TurnTokens.TotalTokens.Value;
+            next.MaxTaskTokens = maximum ?? (next.StatisticsPartial ? null : (long?)0);
+        }
+
+        private long? SumPeriod(TaskActivitySnapshot next, DateTime start, DateTime today)
+        {
+            long total = 0; bool known = false;
+            foreach (TaskActivity task in indexedTurns.Values)
+            foreach (var day in task.DailyTokens)
+            {
+                if (day.Key < start || day.Key > today) continue;
+                known = true;
+                if (day.Value > Int64.MaxValue - total) { next.StatisticsPartial = true; return null; }
+                total += day.Value;
+            }
+            return known || !next.StatisticsPartial ? (long?)total : null;
         }
 
         private static int Rank(TaskActivityState state)
@@ -665,17 +928,40 @@ namespace CodexRateMonitorNative
         private sealed class FileCursor
         {
             private readonly string path;
-            private readonly MemoryStream partialLine = new MemoryStream();
+            private MemoryStream partialLine = new MemoryStream();
             private static readonly Encoding Utf8 = new UTF8Encoding(false, true);
             private bool discardLine;
             private bool initialized;
+            private readonly bool followTail;
+            private readonly TimeZoneInfo localZone;
+            private readonly Action<TaskActivity> indexTurn;
+            private readonly List<TaskActivityChange> transitions = new List<TaskActivityChange>();
+            public bool HasSkippedLine { get; private set; }
+            public bool HasPendingLine { get { return partialLine.Length > 0 || discardLine; } }
             private DateTime lastWriteUtc;
             private byte[] guard = new byte[0];
             public long Position { get; private set; }
             public TaskLogParser Parser { get; private set; }
 
-            public FileCursor(string sourcePath)
-            { path = sourcePath; Parser = new TaskLogParser(Path.GetFileNameWithoutExtension(path), true); }
+            public FileCursor(string sourcePath, bool tail, TimeZoneInfo zone, Action<TaskActivity> record)
+            { path = sourcePath; followTail = tail; localZone = zone; indexTurn = record; CreateParser(); }
+
+            private void CreateParser()
+            {
+                Parser = new TaskLogParser(Path.GetFileNameWithoutExtension(path), true, localZone, followTail);
+                if (indexTurn != null) Parser.TurnUpdated += indexTurn;
+                if (followTail) Parser.Transition += delegate(TaskActivity task, TaskActivityState previous)
+                {
+                    if (transitions.Count < 256) transitions.Add(new TaskActivityChange {
+                        Task = task, PreviousState = previous, State = task.State });
+                };
+            }
+
+            public TaskActivityChange[] DrainTransitions()
+            { TaskActivityChange[] result = transitions.ToArray(); transitions.Clear(); return result; }
+
+            public bool IsCurrent(FileInfo info)
+            { return initialized && Position == info.Length && lastWriteUtc == info.LastWriteTimeUtc; }
 
             public int Read(FileInfo info, DateTimeOffset now, int budget, out bool wasReset)
             {
@@ -688,12 +974,12 @@ namespace CodexRateMonitorNative
                         || (stream.Length == Position && info.LastWriteTimeUtc != lastWriteUtc));
                     if (replaced)
                     {
-                        Parser = new TaskLogParser(Path.GetFileNameWithoutExtension(path), true);
-                        Position = 0; partialLine.SetLength(0); discardLine = false; initialized = false;
+                        CreateParser(); transitions.Clear();
+                        Position = 0; partialLine.SetLength(0); discardLine = false; initialized = false; HasSkippedLine = false;
                         wasReset = true;
                     }
                     int used = 0;
-                    if (!initialized && stream.Length > MaximumReadPerFile)
+                    if (followTail && !initialized && stream.Length > MaximumReadPerFile)
                     {
                         // Preserve metadata from the head, then follow the recent tail. Missing
                         // cumulative history is explicitly recorded; no invented turn totals.
@@ -707,6 +993,8 @@ namespace CodexRateMonitorNative
                     stream.Position = Position;
                     used += ReadBytes(stream, Position, budget - used, now);
                     lastWriteUtc = info.LastWriteTimeUtc;
+                    if (Position == stream.Length && partialLine.Length == 0 && partialLine.Capacity > 0)
+                    { partialLine.Dispose(); partialLine = new MemoryStream(); }
                     int guardLength = (int)Math.Min(64, Position);
                     guard = new byte[guardLength];
                     stream.Position = Position - guardLength;
@@ -744,14 +1032,23 @@ namespace CodexRateMonitorNative
                             if (!discardLine && partialLine.Length > 0)
                             {
                                 try { Parser.ConsumeLine(Utf8.GetString(partialLine.GetBuffer(), 0, (int)partialLine.Length).TrimStart('\uFEFF'), now); }
-                                catch (DecoderFallbackException) { }
+                                catch (DecoderFallbackException) { HasSkippedLine = true; }
                             }
-                            partialLine.SetLength(0); discardLine = false;
+                            if (partialLine.Capacity > (followTail ? 65536 : 4096))
+                            { partialLine.Dispose(); partialLine = new MemoryStream(); }
+                            else partialLine.SetLength(0);
+                            discardLine = false;
                         }
                         else if (!discardLine)
                         {
-                            if (partialLine.Length >= TaskLogParser.MaximumLineBytes)
-                            { partialLine.SetLength(0); discardLine = true; }
+                            // Historical accounting needs small lifecycle/token records,
+                            // not complete prompt/tool bodies. Oversized records are skipped
+                            // and coverage stays explicitly partial.
+                            if (partialLine.Length >= (followTail ? TaskLogParser.MaximumLineBytes : 16384))
+                            {
+                                partialLine.Dispose(); partialLine = new MemoryStream();
+                                discardLine = true; HasSkippedLine = true;
+                            }
                             else partialLine.WriteByte(value);
                         }
                     }
