@@ -64,7 +64,9 @@ internal static class OverlayHintRegression
             uint process; GetWindowThreadProcessId(window, out process);
             if (process != mine || (visible && !IsWindowVisible(window))) return true;
             var name = new StringBuilder(64); GetClassName(window, name, name.Capacity);
-            if (name.ToString() != "tooltips_class32") return true;
+            // NativeWindow may register a WindowsForms10.* wrapper class
+            // around the common-control class on .NET Framework.
+            if (name.ToString().IndexOf("tooltips_class32", StringComparison.OrdinalIgnoreCase) < 0) return true;
             found = window; return false;
         }, IntPtr.Zero);
         return found;
@@ -78,6 +80,19 @@ internal static class OverlayHintRegression
             candidate = GetWindow(candidate, 3);
         }
         return false;
+    }
+    private static string OwnWindows()
+    {
+        var result = new StringBuilder();
+        uint mine = (uint)Process.GetCurrentProcess().Id;
+        EnumWindows(delegate(IntPtr window, IntPtr state) {
+            uint process; GetWindowThreadProcessId(window, out process);
+            if (process != mine) return true;
+            var name = new StringBuilder(160); GetClassName(window, name, name.Capacity);
+            result.Append('[').Append(name).Append(" visible=").Append(IsWindowVisible(window)).Append(']');
+            return true;
+        }, IntPtr.Zero);
+        return result.ToString();
     }
 
     [STAThread]
@@ -133,7 +148,8 @@ internal static class OverlayHintRegression
                     if (hint != IntPtr.Zero) SendMessage(hint, 0x422, IntPtr.Zero, IntPtr.Zero);
                     Pump(100); hint = FindHint(true);
                 }
-                Check(hint != IntPtr.Zero && popups == 1, "quota hint did not display once: popups=" + popups);
+                Check(hint != IntPtr.Zero && popups == 1, "quota hint did not display once: popups=" + popups +
+                    " active=" + tip.Active + " region=" + Field(overlay, "usageHintRegion") + " windows=" + OwnWindows());
                 Check(Above(hint, handle), "native hint began underneath the overlay");
                 for (int index = 0; index < 16; index++)
                 {
