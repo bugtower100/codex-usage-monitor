@@ -51,16 +51,85 @@ internal static class BridgeRegression
         { base.Write(buffer, offset, count); reply(); }
     }
 
+    private static string Extension(string root, string version, string publisher)
+    {
+        string directory = Path.Combine(root, "openai.chatgpt-" + version + "-win32-x64");
+        string cli = Path.Combine(directory, "bin", "windows-x86_64", "codex.exe");
+        Directory.CreateDirectory(Path.GetDirectoryName(cli));
+        File.WriteAllText(Path.Combine(directory, "package.json"),
+            Json.Serialize(new { publisher = publisher, name = "chatgpt", version = version }));
+        File.WriteAllText(cli, "fixture only; never executed");
+        return cli;
+    }
+
+    private static string Registration(string cli)
+    {
+        string directory = Path.GetDirectoryName(Path.GetDirectoryName(Path.GetDirectoryName(cli)));
+        return Json.Serialize(new { identifier = new { id = "openai.chatgpt" }, relativeLocation = Path.GetFileName(directory) });
+    }
+
+    private static void ResolverFails(string cli, string manifest, string reason)
+    {
+        bool threw = false;
+        try { ExtensionCliResolver.Resolve(cli, manifest); } catch (BridgeConfigurationException) { threw = true; }
+        Check(threw, reason);
+    }
+
+    private static void ExtensionUpdates()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "bridge-upgrade-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            string old = Extension(root, "26.1201.41126", "openai");
+            string next = Extension(root, "26.1202.41127", "openai");
+            string decoy = Extension(root, "99.0.0", "not-openai");
+            string manifest = Path.Combine(root, "extensions.json");
+            File.WriteAllText(manifest, "[" + Registration(old) + "]");
+            Check(ExtensionCliResolver.Resolve(old, null) == old, "Unregistered newer version displaced the active extension");
+            File.WriteAllText(manifest, "[" + Registration(next) + "]");
+            Check(ExtensionCliResolver.Resolve(old, null) == next, "Registered upgrade not selected while old files remain");
+            string profile = Path.Combine(root, "profile-extensions.json");
+            File.WriteAllText(profile, "[" + Registration(old) + "]");
+            Check(ExtensionCliResolver.Resolve(old, profile) == old, "Explicit profile registry ignored");
+            File.WriteAllText(manifest, "[" + Registration(old) + "," + Registration(next) + "]");
+            ResolverFails(old, null, "Multiple active registrations must not be guessed");
+            File.WriteAllText(manifest, "[]");
+            ResolverFails(old, null, "Ambiguous directory fallback must not guess");
+            string oldDirectory = Path.GetDirectoryName(Path.GetDirectoryName(Path.GetDirectoryName(old)));
+            File.WriteAllText(Path.Combine(root, ".obsolete"), Json.Serialize(new Dictionary<string, object> { { Path.GetFileName(oldDirectory), true } }));
+            Check(ExtensionCliResolver.Resolve(old, null) == next, "Obsolete version was selected during fallback");
+            Directory.Delete(oldDirectory, true);
+            Check(ExtensionCliResolver.Resolve(old, null) == next, "Missing old version was not recovered from the unique valid candidate");
+            File.WriteAllText(manifest, "[" + Registration(decoy) + "]");
+            ResolverFails(old, null, "Incorrect registered publisher must not silently select another version");
+            File.WriteAllText(manifest, "[" + Registration(old) + "]");
+            Check(ExtensionCliResolver.Resolve(old, null) == next, "Stale missing registration prevented unique verified recovery");
+            File.WriteAllText(manifest, "[{\"identifier\":{\"id\":\"openai.chatgpt\"},\"relativeLocation\":\"..\"}]");
+            // Invalid traversal never becomes a candidate; the one validated local candidate remains.
+            Check(ExtensionCliResolver.Resolve(old, null) == next, "Unsafe relative path affected local selection");
+            string custom = Path.Combine(root, "custom", "codex.exe");
+            Check(ExtensionCliResolver.Resolve(custom, null) == custom, "Custom CLI path was rewritten");
+            File.WriteAllText(manifest, "{");
+            ResolverFails(old, null, "Corrupt registry should fail safely");
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
     private static void Protocol()
     {
         var state = new BridgeState();
+        int signals = 0;
+        state.Changed = delegate { signals++; };
         state.ObserveServer(Request("1", "item/commandExecution/requestApproval", "t", "a"));
         string originalObserved = (string)((Dictionary<string, object>)Requests(state)[0])["observedUtc"];
         Thread.Sleep(2);
         state.ObserveServer(Request("\"1\"", "item/tool/requestUserInput", "t", "a"));
         Check(Requests(state).Length == 2, "String and numeric request IDs were merged");
+        int beforeReplay = signals;
         state.ObserveServer(Request("1", "item/commandExecution/requestApproval", "t", "a"));
         Check(Requests(state).Length == 2, "Repeated request was duplicated");
+        Check(signals == beforeReplay, "Identical request caused redundant snapshot publication");
         Dictionary<string, object> replay = Requests(state).Cast<Dictionary<string, object>>().First(r => (string)r["id"] == "n:1");
         Check((string)replay["observedUtc"] == originalObserved, "Replay refreshed the original request timestamp");
         state.ObserveServer("{\"method\":\"turn/started\",\"params\":{\"threadId\":\"other\",\"turn\":{\"id\":\"other-turn\"}}}");
@@ -123,6 +192,16 @@ internal static class BridgeRegression
         }
         var partial = new BridgeState();
         var observer = new LineObserver(partial.ObserveServer, partial.MarkIncomplete);
+        Check(observer.BufferCapacity == 4096, "Idle line reader reserves a large buffer");
+        byte[] longFrame = Encoding.UTF8.GetBytes(new string(' ', 32768) + "{}\n");
+        observer.Push(longFrame, 0, longFrame.Length);
+        Check(observer.BufferCapacity == 4096, "Long frame permanently increased retained buffer");
+        int stableSignals = 0;
+        var stable = new BridgeState();
+        stable.Changed = delegate { stableSignals++; };
+        const string status = "{\"method\":\"thread/status/changed\",\"params\":{\"threadId\":\"stable\",\"status\":{\"type\":\"active\"}}}";
+        for (int i = 0; i < 100; i++) stable.ObserveServer(status);
+        Check(stableSignals == 1, "Identical thread statuses republished snapshots");
         byte[] fragmented = Encoding.UTF8.GetBytes(Request("13", "item/fileChange/requestApproval", "partial", "v").Replace("PRIVATE-COMMAND", "中文命令"));
         for (int index = 0; index < fragmented.Length; index++) observer.Push(fragmented, index, 1);
         Check(Requests(partial).Length == 0, "Unterminated JSONL bytes were mistaken for a complete request");
@@ -412,6 +491,9 @@ internal static class BridgeRegression
             try
             {
                 Check(WaitSnapshot(path, 1), "Native relay did not publish the actual pending approval");
+                process.Refresh();
+                Console.WriteLine("INFO bridge waiting-state working set: " + process.WorkingSet64 / 1024 +
+                    " KiB; private bytes: " + process.PrivateMemorySize64 / 1024 + " KiB (synthetic fixture, not a desktop baseline).");
                 byte[] answer = Encoding.UTF8.GetBytes("{\"id\":\"live:1\",\"result\":{\"decision\":\"accept\"}}\n");
                 process.StandardInput.BaseStream.Write(answer, 0, answer.Length); process.StandardInput.BaseStream.Flush();
                 Check(WaitSnapshot(path, 0), "Native relay did not resolve the approval after the exact reply");
@@ -440,7 +522,7 @@ internal static class BridgeRegression
                 Check(GetConsoleCP() == 0, "Relay changed the native console attachment");
                 return result;
             }
-            Protocol(); BytesAndFailure(Path.GetDirectoryName(typeof(BridgeRegression).Assembly.Location));
+            ExtensionUpdates(); Protocol(); BytesAndFailure(Path.GetDirectoryName(typeof(BridgeRegression).Assembly.Location));
             if (args.Length > 1) EndToEnd(args[0], args[1]);
             Console.WriteLine("PASS " + checks + " bridge assertions: true request lifecycles, bounded/private snapshots, raw bytes, failures" + (args.Length > 1 ? ", native argv/exit/concurrent pipes." : " (native process checks deferred to Windows)."));
             return 0;

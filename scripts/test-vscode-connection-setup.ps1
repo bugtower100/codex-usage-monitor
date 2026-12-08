@@ -133,6 +133,12 @@ try {
     [IO.File]::Delete((Join-Path $extensions 'extensions.json'))
     Throws { New-VsCodeConnectionPlan @common } 'Multiple unregistered versions are not sorted into a guess'
     Manifest $extensions @($cli1)
+    Put (Join-Path $extensions 'extensions.json') '[]'
+    Throws { New-VsCodeConnectionPlan @common } 'Missing registry entry with multiple candidates still requires a choice'
+    Put (Join-Path $extensions '.obsolete') ('{"' + [IO.Path]::GetFileName([IO.Path]::GetDirectoryName([IO.Path]::GetDirectoryName([IO.Path]::GetDirectoryName($cli1)))) + '":true}')
+    Check ((New-VsCodeConnectionPlan @common).Cli -eq $cli2) 'Unique package-validated non-obsolete fallback works when registry omits extension'
+    [IO.File]::Delete((Join-Path $extensions '.obsolete'))
+    Manifest $extensions @($cli1)
 
     $profileSettings = Join-Path $appData 'Code\User\profiles\test-profile\settings.json'
     Put $profileSettings '{}'
@@ -204,6 +210,7 @@ try {
         $start.UseShellExecute = $false; $start.CreateNoWindow = $true
         $start.RedirectStandardOutput = $true; $start.RedirectStandardError = $true
         $start.EnvironmentVariables.Remove('CODEX_MONITOR_REAL_CLI')
+        $start.EnvironmentVariables['LIB'] = (Join-Path $temporaryRoot 'nonexistent-fortran-lib')
         $process = [Diagnostics.Process]::Start($start)
         try {
             $output = $process.StandardOutput.ReadToEndAsync(); $errorOutput = $process.StandardError.ReadToEndAsync()

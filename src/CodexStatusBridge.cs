@@ -6,6 +6,7 @@ using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Web.Script.Serialization;
 using Microsoft.Win32.SafeHandles;
@@ -50,8 +51,8 @@ namespace CodexRateMonitorBridge
                 Stream parentInput = Console.OpenStandardInput();
                 Console.InputEncoding = new UnicodeEncoding(false, false);
                 child = Process.Start(start);
-                var state = new BridgeState();
                 bool observe = Array.IndexOf(args, "app-server") >= 0;
+                var state = observe ? new BridgeState() : null;
                 if (observe)
                 {
                     publisher = new SnapshotPublisher(state, Path.Combine(
@@ -85,6 +86,12 @@ namespace CodexRateMonitorBridge
                 while (!stderr.Join(50) && Thread.VolatileRead(ref disconnected) == 0) { }
                 GC.KeepAlive(stdin);
                 return child.ExitCode;
+            }
+            catch (BridgeConfigurationException error)
+            {
+                Console.Error.WriteLine("Codex monitor bridge: " + error.Message +
+                    " Run connect-vscode.cmd or check bridge.settings.json. No approval settings were changed.");
+                return 2;
             }
             catch (Exception error)
             {
@@ -150,13 +157,21 @@ namespace CodexRateMonitorBridge
                 var values = json.DeserializeObject(File.ReadAllText(config, Encoding.UTF8)) as Dictionary<string, object>;
                 object value;
                 path = values != null && values.TryGetValue("realCliPath", out value) ? value as string : null;
+                bool follow = true;
+                if (values != null && values.TryGetValue("followExtensionUpdates", out value))
+                {
+                    if (!(value is bool)) throw new BridgeConfigurationException("followExtensionUpdates must be a boolean.");
+                    follow = (bool)value;
+                }
+                string manifest = values != null && values.TryGetValue("extensionManifestPath", out value) ? value as string : null;
+                if (follow) path = ExtensionCliResolver.Resolve(path, manifest);
             }
             if (string.IsNullOrWhiteSpace(path) || !Path.IsPathRooted(path))
                 throw new InvalidOperationException("An absolute native executable path is required.");
             path = Path.GetFullPath(path);
             if (!string.Equals(Path.GetExtension(path), ".exe", StringComparison.OrdinalIgnoreCase) ||
                 !File.Exists(path) || string.Equals(path, self, StringComparison.OrdinalIgnoreCase))
-                throw new InvalidOperationException("Invalid or recursive native executable path.");
+                throw new BridgeConfigurationException("The configured native CLI is missing, invalid or recursive.");
             return path;
         }
 
@@ -188,6 +203,215 @@ namespace CodexRateMonitorBridge
                 slashes = 0;
             }
             return result.Append('\\', slashes * 2).Append('"').ToString();
+        }
+    }
+
+    internal sealed class BridgeConfigurationException : Exception
+    {
+        internal BridgeConfigurationException(string message) : base(message) { }
+    }
+
+    // Follow only the precise, already-approved Windows x64 extension layout.
+    // The original path is an anchor, not a mutable cache. Never search PATH,
+    // standalone Codex installations, other extension roots, or the network.
+    internal static class ExtensionCliResolver
+    {
+        private const string Prefix = "openai.chatgpt-";
+        private const string Platform = "-win32-x64";
+        private const int MaximumMetadataBytes = 4 * 1024 * 1024;
+        private static readonly Regex FolderPattern = new Regex(
+            @"^openai\.chatgpt-([0-9]+\.[0-9]+\.[0-9]+(?:\.[0-9]+)?)-win32-x64$",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+        private sealed class Candidate
+        {
+            internal string Directory, Cli;
+            internal Version Version;
+        }
+
+        private static bool TryFolder(string directory, out Version version, out string versionText)
+        {
+            version = null; versionText = null;
+            var match = FolderPattern.Match(Path.GetFileName(directory) ?? "");
+            if (!match.Success || !Version.TryParse(match.Groups[1].Value, out version)) return false;
+            versionText = match.Groups[1].Value;
+            return true;
+        }
+
+        private static object Get(Dictionary<string, object> item, string key)
+        {
+            object value;
+            return item != null && item.TryGetValue(key, out value) ? value : null;
+        }
+
+        private static object ReadJson(string path)
+        {
+            // Bounded even if the file grows during the read.
+            using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            {
+                if (stream.Length > MaximumMetadataBytes) throw new BridgeConfigurationException("Extension metadata is too large to resolve safely.");
+                using (var reader = new StreamReader(stream, new UTF8Encoding(false, true), true))
+                {
+                    var chars = new char[(int)Math.Min(MaximumMetadataBytes + 1L, stream.Length + 1L)];
+                    int count = reader.ReadBlock(chars, 0, chars.Length);
+                    if (reader.Peek() != -1 || count > MaximumMetadataBytes)
+                        throw new BridgeConfigurationException("Extension metadata changed during resolution.");
+                    return new JavaScriptSerializer { MaxJsonLength = MaximumMetadataBytes, RecursionLimit = 64 }
+                        .DeserializeObject(new string(chars, 0, count));
+                }
+            }
+        }
+
+        private static bool Same(string a, string b)
+        { return string.Equals(a, b, StringComparison.OrdinalIgnoreCase); }
+
+        private static bool IsPlain(string path)
+        {
+            return (File.GetAttributes(path) & FileAttributes.ReparsePoint) == 0;
+        }
+
+        private static Candidate Validate(string directory, Version minimum, Dictionary<string, object> obsolete)
+        {
+            Version version; string versionText;
+            if (!TryFolder(directory, out version, out versionText) || version.CompareTo(minimum) < 0) return null;
+            if (!Directory.Exists(directory) || !IsPlain(directory)) return null;
+            if (obsolete != null)
+                foreach (var entry in obsolete)
+                    if (Same(entry.Key, Path.GetFileName(directory)) && Object.Equals(entry.Value, true)) return null;
+            string package = Path.Combine(directory, "package.json");
+            string bin = Path.Combine(directory, "bin");
+            string architecture = Path.Combine(bin, "windows-x86_64");
+            string cli = Path.Combine(architecture, "codex.exe");
+            if (!File.Exists(package) || !Directory.Exists(bin) || !Directory.Exists(architecture) || !File.Exists(cli) ||
+                !IsPlain(package) || !IsPlain(bin) || !IsPlain(architecture) || !IsPlain(cli)) return null;
+            var metadata = ReadJson(package) as Dictionary<string, object>;
+            if (!Same(Get(metadata, "publisher") as string, "openai") ||
+                !Same(Get(metadata, "name") as string, "chatgpt") ||
+                !Same(Get(metadata, "version") as string, versionText)) return null;
+            return new Candidate { Directory = directory, Cli = cli, Version = version };
+        }
+
+        private static string RegisteredDirectory(Dictionary<string, object> record, string root)
+        {
+            string relative = Get(record, "relativeLocation") as string;
+            if (!string.IsNullOrEmpty(relative))
+            {
+                // Relative locations are leaf directory names, never paths.
+                if (relative != Path.GetFileName(relative) || relative == "." || relative == "..") return null;
+                return Path.GetFullPath(Path.Combine(root, relative));
+            }
+            object location = Get(record, "location");
+            string raw = location as string;
+            if (raw == null)
+            {
+                var uri = location as Dictionary<string, object>;
+                string scheme = Get(uri, "scheme") as string;
+                if (!string.IsNullOrEmpty(scheme) && !Same(scheme, "file")) return null;
+                raw = Get(uri, "fsPath") as string;
+                if (string.IsNullOrEmpty(raw))
+                {
+                    raw = Get(uri, "path") as string;
+                    if (!string.IsNullOrEmpty(raw))
+                    {
+                        raw = Uri.UnescapeDataString(raw);
+                        if (raw.Length >= 3 && raw[0] == '/' && raw[2] == ':') raw = raw.Substring(1);
+                    }
+                }
+            }
+            if (string.IsNullOrEmpty(raw)) return null;
+            if (raw.StartsWith("file:", StringComparison.OrdinalIgnoreCase))
+            {
+                Uri uri;
+                if (!Uri.TryCreate(raw, UriKind.Absolute, out uri) || !uri.IsFile || uri.IsUnc) return null;
+                raw = uri.LocalPath;
+            }
+            if (!Path.IsPathRooted(raw)) raw = Path.Combine(root, raw);
+            return Path.GetFullPath(raw);
+        }
+
+        internal static string Resolve(string configured, string profileManifest)
+        {
+            // Other explicitly chosen executable layouts retain their old behavior.
+            if (string.IsNullOrWhiteSpace(configured) || !Path.IsPathRooted(configured)) return configured;
+            string anchor = Path.GetFullPath(configured);
+            string architecture = Path.GetDirectoryName(anchor);
+            if (architecture == null || !Same(Path.GetFileName(anchor), "codex.exe") ||
+                !Same(Path.GetFileName(architecture), "windows-x86_64")) return configured;
+            string bin = Path.GetDirectoryName(architecture);
+            if (bin == null || !Same(Path.GetFileName(bin), "bin")) return configured;
+            string directory = Path.GetDirectoryName(bin);
+            Version minimum; string versionText;
+            if (directory == null || !TryFolder(directory, out minimum, out versionText)) return configured;
+            string root = Path.GetDirectoryName(directory);
+            if (root == null || !Directory.Exists(root) || !IsPlain(root))
+                throw new BridgeConfigurationException("The original VS Code extension directory is unavailable.");
+
+            try
+            {
+                string obsoleteFile = Path.Combine(root, ".obsolete");
+                Dictionary<string, object> obsolete = null;
+                if (File.Exists(obsoleteFile))
+                {
+                    obsolete = ReadJson(obsoleteFile) as Dictionary<string, object>;
+                    if (obsolete == null) throw new BridgeConfigurationException("The VS Code obsolete-extension list is invalid.");
+                }
+                string manifest = string.IsNullOrEmpty(profileManifest) ? Path.Combine(root, "extensions.json") : Path.GetFullPath(profileManifest);
+                var candidates = new List<Candidate>();
+                int visited = 0;
+                foreach (string path in Directory.EnumerateDirectories(root, Prefix + "*" + Platform, SearchOption.TopDirectoryOnly))
+                {
+                    if (++visited > 128) throw new BridgeConfigurationException("Too many extension versions; choose the CLI explicitly.");
+                    Candidate candidate = Validate(path, minimum, obsolete);
+                    if (candidate != null) candidates.Add(candidate);
+                }
+                var registered = new List<Candidate>();
+                bool incompatibleRegistration = false;
+                if (File.Exists(manifest))
+                {
+                    object[] entries = ReadJson(manifest) as object[];
+                    if (entries == null) throw new BridgeConfigurationException("The VS Code extension installation list is invalid.");
+                    foreach (object entry in entries)
+                    {
+                        var record = entry as Dictionary<string, object>;
+                        var identity = Get(record, "identifier") as Dictionary<string, object>;
+                        if (!Same(Get(identity, "id") as string, "openai.chatgpt")) continue;
+                        string location = RegisteredDirectory(record, root);
+                        if (location == null) continue;
+                        // Never fall back to another root or platform if a
+                        // registered location explicitly points there.
+                        Version installed; string installedText;
+                        if (!Same(Path.GetDirectoryName(location), root) ||
+                            !TryFolder(location, out installed, out installedText) || installed.CompareTo(minimum) < 0)
+                        { incompatibleRegistration = true; continue; }
+                        Candidate candidate = candidates.Find(c => Same(c.Directory, location));
+                        if (candidate != null && !registered.Contains(candidate)) registered.Add(candidate);
+                        else if (candidate == null && Directory.Exists(location))
+                        {
+                            // An existing, registered but unvalidated version
+                            // cannot be replaced by an unrelated directory.
+                            incompatibleRegistration = true;
+                        }
+                    }
+                }
+                else if (!string.IsNullOrEmpty(profileManifest))
+                    throw new BridgeConfigurationException("The selected VS Code profile installation list no longer exists.");
+
+                if (incompatibleRegistration || registered.Count > 1)
+                    throw new BridgeConfigurationException("The active Codex extension version is ambiguous or incompatible.");
+                if (registered.Count == 1) return registered[0].Cli;
+                // VS Code's list can be absent or omit the extension. Only a
+                // unique, validated, non-obsolete same-platform candidate is
+                // sufficient; do not guess by newest folder or modification time.
+                if (candidates.Count == 1) return candidates[0].Cli;
+                if (candidates.Count == 0)
+                    throw new BridgeConfigurationException("No valid replacement for the configured Codex extension was found.");
+                throw new BridgeConfigurationException("Multiple Codex extension versions found without a unique active registration.");
+            }
+            catch (BridgeConfigurationException) { throw; }
+            catch (Exception)
+            {
+                throw new BridgeConfigurationException("The VS Code extension installation metadata could not be read safely.");
+            }
         }
     }
 
@@ -255,7 +479,9 @@ namespace CodexRateMonitorBridge
     internal sealed class LineObserver
     {
         internal const int MaximumLineBytes = 64 * 1024;
-        private readonly byte[] line = new byte[MaximumLineBytes];
+        private const int InitialLineBytes = 4096;
+        private byte[] line = new byte[InitialLineBytes];
+        internal int BufferCapacity { get { return line.Length; } }
         private readonly Action<string> receive;
         private readonly Action incomplete;
         private readonly Encoding utf8 = new UTF8Encoding(false, true);
@@ -278,16 +504,24 @@ namespace CodexRateMonitorBridge
                     }
                     length = 0;
                     discarded = false;
+                    // Keep common small messages allocation-free, but release
+                    // temporary large buffers rather than retaining their peak.
+                    if (line.Length > 16384) line = new byte[InitialLineBytes];
                 }
                 else if (!discarded)
                 {
-                    if (length == line.Length)
+                    if (length == MaximumLineBytes)
                     {
                         length = 0;
                         discarded = true;
+                        line = new byte[InitialLineBytes];
                         incomplete();
                     }
-                    else line[length++] = bytes[index];
+                    else
+                    {
+                        if (length == line.Length) Array.Resize(ref line, Math.Min(MaximumLineBytes, line.Length * 2));
+                        line[length++] = bytes[index];
+                    }
                 }
             }
         }
@@ -353,23 +587,36 @@ namespace CodexRateMonitorBridge
                         {
                             Dictionary<string, object> known = Find(threads, "threadId", thread);
                             if (turn.Length == 0 && known != null) turn = (string)known["turnId"];
-                            SetThread(thread, turn, "running");
+                            changed = SetThread(thread, turn, "running");
                             string item = Identifier(Value(parameters, "itemId"));
                             Dictionary<string, object> previous = Find(requests, "id", id);
-                            string observed = DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture);
+                            object blocking = Value(parameters, "isBlocking");
+                            if (!(blocking is bool)) blocking = null;
                             if (previous != null && (string)previous["threadId"] == thread &&
-                                (string)previous["kind"] == kind && (string)previous["itemId"] == item &&
-                                ((string)previous["turnId"] == turn || (string)previous["turnId"] == "" || turn == ""))
-                                observed = (string)previous["observedUtc"];
-                            var request = new Dictionary<string, object> {
-                                { "id", id }, { "threadId", thread }, { "turnId", turn },
-                                { "itemId", item }, { "kind", kind }, { "observedUtc", observed },
-                                { "isBlocking", Value(parameters, "isBlocking") is bool ? Value(parameters, "isBlocking") : null }
-                            };
-                            RemoveRequest(id);
-                            if (requests.Count == 64) { requests.RemoveAt(0); incomplete = true; }
-                            requests.Add(request);
-                            changed = true;
+                                (string)previous["turnId"] == turn && (string)previous["kind"] == kind &&
+                                (string)previous["itemId"] == item && Object.Equals(previous["isBlocking"], blocking))
+                            {
+                                // Keep eviction order, but avoid allocating a
+                                // duplicate record or rewriting its snapshot.
+                                requests.Remove(previous); requests.Add(previous);
+                            }
+                            else
+                            {
+                                string observed = DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture);
+                                if (previous != null && (string)previous["threadId"] == thread &&
+                                    (string)previous["kind"] == kind && (string)previous["itemId"] == item &&
+                                    ((string)previous["turnId"] == turn || (string)previous["turnId"] == "" || turn == ""))
+                                    observed = (string)previous["observedUtc"];
+                                var request = new Dictionary<string, object> {
+                                    { "id", id }, { "threadId", thread }, { "turnId", turn },
+                                    { "itemId", item }, { "kind", kind }, { "observedUtc", observed },
+                                    { "isBlocking", blocking }
+                                };
+                                RemoveRequest(id);
+                                if (requests.Count == 64) { requests.RemoveAt(0); incomplete = true; }
+                                requests.Add(request);
+                                changed = true;
+                            }
                         }
                     }
                     else if (method == "serverRequest/resolved")
@@ -385,16 +632,14 @@ namespace CodexRateMonitorBridge
                         Dictionary<string, object> known = Find(threads, "threadId", thread);
                         if (method == "turn/started" || known == null || turn.Length == 0 ||
                             (string)known["turnId"] == "" || (string)known["turnId"] == turn)
-                            SetThread(thread, turn, method == "turn/started" ? "running" : "idle");
+                            changed = SetThread(thread, turn, method == "turn/started" ? "running" : "idle");
                         if (method == "turn/completed" && turn.Length > 0)
-                            requests.RemoveAll(r => (string)r["threadId"] == thread && (string)r["turnId"] == turn);
-                        changed = true;
+                            changed |= requests.RemoveAll(r => (string)r["threadId"] == thread && (string)r["turnId"] == turn) > 0;
                     }
                     else if (method == "thread/closed")
                     {
-                        requests.RemoveAll(r => (string)r["threadId"] == thread);
-                        SetThread(thread, turn, "idle");
-                        changed = true;
+                        changed = requests.RemoveAll(r => (string)r["threadId"] == thread) > 0;
+                        changed |= SetThread(thread, turn, "idle");
                     }
                     else if (method == "thread/status/changed")
                     {
@@ -403,10 +648,9 @@ namespace CodexRateMonitorBridge
                         string state = type == "active" ? "running" : type == "idle" || type == "notLoaded" ? "idle" : "unknown";
                         Dictionary<string, object> known = Find(threads, "threadId", thread);
                         if (turn.Length == 0 && known != null) turn = (string)known["turnId"];
-                        SetThread(thread, turn, state);
+                        changed = SetThread(thread, turn, state);
                         // Non-blocking user-input requests can coexist with an
                         // active/idle status. Only exact resolution clears them.
-                        changed = true;
                     }
                 }
                 catch { changed = !incomplete; incomplete = true; }
@@ -414,12 +658,19 @@ namespace CodexRateMonitorBridge
             if (changed && Changed != null) Changed();
         }
 
-        private void SetThread(string thread, string turn, string status)
+        private bool SetThread(string thread, string turn, string status)
         {
             Dictionary<string, object> known = Find(threads, "threadId", thread);
-            if (known != null) threads.Remove(known);
+            if (known != null)
+            {
+                bool changed = (string)known["turnId"] != turn || (string)known["status"] != status;
+                if (changed) { known["turnId"] = turn; known["status"] = status; }
+                threads.Remove(known); threads.Add(known);
+                return changed;
+            }
             if (threads.Count == 32) { threads.RemoveAt(0); incomplete = true; }
             threads.Add(new Dictionary<string, object> { { "threadId", thread }, { "turnId", turn }, { "status", status } });
+            return true;
         }
 
         private bool RemoveRequest(string id)
