@@ -183,6 +183,36 @@ internal static class LiveStatusRegression
         }
     }
 
+    private static void RuntimeFlags()
+    {
+        using (var f = new Fixture())
+        {
+            var flag = Thread("thread", "turn", "running");
+            flag["attentionKind"] = "input"; flag["observedUtc"] = Now.ToString("O");
+            f.Write(1, 1, new object[0], new object[] { flag }, true);
+            var waiting = f.Apply(Task("thread", "turn"));
+            Check(waiting.Current.AttentionKind == "input" && waiting.Current.AttentionBlocking == true,
+                "An incomplete document hid a positive runtime waiting flag");
+            f.Write(1, 2, new object[] { Request("n:1", "thread", "turn", "input", false, -1) }, new object[] { flag }, true);
+            Check(f.Apply(Task("thread", "turn")).Current.AttentionBlocking == false,
+                "Runtime fallback overrode a detailed nonblocking request");
+            var completed = Task("thread", "turn"); completed.State = TaskActivityState.Completed;
+            completed.FinishedAtUtc = Now.AddSeconds(3);
+            f.Write(1, 20, new object[0], new object[] { flag }, false);
+            Check(f.Apply(completed).Current == null, "Unrelated snapshot publication revived a completed turn's old flag");
+            flag["turnId"] = "";
+            f.Write(1, 21, new object[0], new object[] { flag }, false);
+            Check(f.Apply(Task("thread", "turn")).Current.TurnId == "turn", "Runtime flag lost the known active turn identity");
+            flag["observedUtc"] = "invalid";
+            f.Write(1, 22, new object[0], new object[] { flag }, false);
+            var invalid = f.Apply(null);
+            Check(invalid.Current == null && invalid.LiveStatusIncomplete, "Invalid flag timestamp fabricated pending attention");
+            flag["observedUtc"] = Now.ToString("O"); flag["attentionKind"] = "future-kind";
+            f.Write(1, 23, new object[0], new object[] { flag }, false);
+            Check(f.Apply(null).Current == null, "Unknown runtime flag guessed an approval request");
+        }
+    }
+
     private static void MultipleThreadsAndBlocking()
     {
         using (var f = new Fixture())
@@ -192,6 +222,8 @@ internal static class LiveStatusRegression
             var first = f.Apply(null);
             Check(first.Current.Id == "newer" && first.Current.State == TaskActivityState.Running &&
                 first.Current.AttentionBlocking == false, "Newest request must win over newest unrelated snapshot publication");
+            Check(first.Tasks.Count(t => t.IsActive) == 2 && first.Tasks.Any(t => t.Id == "older" && t.State == TaskActivityState.WaitingForInput),
+                "A second live request without a rollout was omitted from the active conversations");
             f.Write(1, 100, new object[] { Request("n:1", "older", "one", "command-approval", true, -10) }, new object[0], false);
             Check(f.Apply(null).Current.Id == "newer", "Other process refresh stole attention priority");
             f.Write(1, 101, new object[] { Request("n:1", "alpha", "one", "external", null, 0) }, new object[0], false);
@@ -429,6 +461,20 @@ internal static class LiveStatusRegression
                 var resolved = monitor.ScanNow(Now.AddSeconds(3));
                 Check(resolved.Current.State == TaskActivityState.Running && resolved.Current.AttentionKind == "" &&
                     resolved.WeekTokens == 100 && resolved.Changes.Count == 0, "Resolved request left parser state poisoned");
+                // No log writes, token changes or parallel conversation are needed
+                // to publish and then clear a genuine runtime waiting flag.
+                var flagged = Thread("thread", "turn", "running");
+                flagged["attentionKind"] = "approval";
+                flagged["observedUtc"] = Now.AddSeconds(3).ToString("O");
+                f.Write(1, 3, new object[0], new object[] { flagged }, true);
+                var waiting = monitor.ScanNow(Now.AddSeconds(3));
+                Check(waiting.Current != null && waiting.Current.State == TaskActivityState.WaitingForInput &&
+                    waiting.Current.AttentionKind == "approval" && waiting.Tasks.Count == 1 && waiting.Current.TurnTokens.TotalTokens == 100,
+                    "Single task ignored runtime approval while its rollout and tokens were unchanged");
+                f.Write(1, 3, new object[0], new object[] { Thread("thread", "turn", "running") }, true);
+                resolved = monitor.ScanNow(Now.AddSeconds(3));
+                Check(resolved.Current != null && resolved.Current.State == TaskActivityState.Running && resolved.Current.AttentionKind == "",
+                    "Single-task runtime flag did not clear without a new rollout event");
                 File.AppendAllText(log, Event("task_complete", 4, "turn_id", "turn") + "\n", Utf8);
                 f.Write(1, 10, request, new object[] { Thread("thread", "turn", "running") }, false);
                 var completed = monitor.ScanNow(Now.AddSeconds(11));
@@ -446,7 +492,7 @@ internal static class LiveStatusRegression
         try
         {
             RequestsAndReadOnlyAccounting(); ObservationTimesAndTerminalPriority(); MultipleThreadsAndBlocking();
-            ResolutionAndUnknownTurns(); CacheFailuresAndLifecycle(); ValidationAndLimits(); ActualProcessIdentity(); MonitorIntegration();
+            ResolutionAndUnknownTurns(); CacheFailuresAndLifecycle(); ValidationAndLimits(); ActualProcessIdentity(); MonitorIntegration(); RuntimeFlags();
             Console.WriteLine("PASS: " + checks.ToString(CultureInfo.InvariantCulture) + " live status checks."); return 0;
         }
         catch (Exception error) { Console.Error.WriteLine(error); return 1; }

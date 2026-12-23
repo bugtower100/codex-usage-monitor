@@ -63,7 +63,8 @@ namespace CodexRateMonitorNative
         }
         private sealed class ThreadState
         {
-            public string ThreadId, TurnId, Status;
+            public string ThreadId, TurnId, Status, AttentionKind;
+            public DateTimeOffset Observed;
         }
         private sealed class Pending
         {
@@ -124,6 +125,20 @@ namespace CodexRateMonitorNative
                         coverage[key] = new Coverage { Status = thread.Status, Updated = document.Updated };
                 }
             }
+            foreach (Document document in documents)
+                foreach (ThreadState thread in document.Threads)
+                {
+                    if (String.IsNullOrEmpty(thread.AttentionKind)) continue;
+                    string turn = ResolveTurn(new Request { ThreadId = thread.ThreadId, TurnId = thread.TurnId,
+                        Observed = thread.Observed }, document, snapshot);
+                    string key = Key(thread.ThreadId, turn);
+                    // Detailed requests take precedence, including their explicit
+                    // non-blocking flag. A positive runtime flag is still useful
+                    // when a bounded snapshot could not retain the full request.
+                    if (pending.ContainsKey(key) || FinishedSince(snapshot, thread.ThreadId, turn, thread.Observed)) continue;
+                    pending.Add(key, new Pending { ThreadId = thread.ThreadId, TurnId = turn, Kind = thread.AttentionKind,
+                        Id = "", Blocking = true, Updated = thread.Observed });
+                }
             snapshot.Current = Enrich(snapshot.Current, pending, coverage);
             UpdateRows(snapshot.Tasks, pending, coverage);
             UpdateRows(snapshot.Recent, pending, coverage);
@@ -134,16 +149,25 @@ namespace CodexRateMonitorNative
                         Key(selected.ThreadId, selected.TurnId)) < 0)) selected = value;
             if (selected != null)
             {
-                TaskActivity task = FindExact(snapshot, selected.ThreadId, selected.TurnId);
-                if (task == null)
+                // Every live request belongs in the active list, even when
+                // its rollout has not appeared yet. Current is only the focus.
+                foreach (Pending value in pending.Values)
                 {
-                    TaskActivity metadata = FindThread(snapshot, selected.ThreadId);
-                    task = new TaskActivity { Id = selected.ThreadId, TurnId = selected.TurnId, Source = "vscode",
-                        ProjectName = metadata == null ? "" : metadata.ProjectName,
-                        WorkingDirectory = metadata == null ? "" : metadata.WorkingDirectory,
-                        Model = metadata == null ? "" : metadata.Model, HasLimitedHistory = true };
+                    TaskActivity task = FindExact(snapshot, value.ThreadId, value.TurnId);
+                    if (task == null)
+                    {
+                        TaskActivity metadata = FindThread(snapshot, value.ThreadId);
+                        task = new TaskActivity { Id = value.ThreadId, TurnId = value.TurnId, Source = "vscode",
+                            ProjectName = metadata == null ? "" : metadata.ProjectName,
+                            ProjectKey = metadata == null ? "" : metadata.ProjectKey,
+                            WorkingDirectory = metadata == null ? "" : metadata.WorkingDirectory,
+                            Model = metadata == null ? "" : metadata.Model, HasLimitedHistory = true };
+                    }
+                    task = ApplyPending(task, value);
+                    snapshot.Tasks.RemoveAll(t => t != null && t.Key == task.Key);
+                    snapshot.Tasks.Add(task);
+                    if (Object.ReferenceEquals(value, selected)) snapshot.Current = task;
                 }
-                snapshot.Current = ApplyPending(task, selected);
             }
             else if (snapshot.Current != null && snapshot.Current.State != TaskActivityState.Running &&
                 snapshot.Current.State != TaskActivityState.WaitingForInput &&
@@ -154,10 +178,14 @@ namespace CodexRateMonitorNative
                 if (resumed == null) resumed = FindResumed(snapshot.Recent, coverage);
                 if (resumed != null) snapshot.Current = resumed.Clone();
             }
-            if (snapshot.Current != null && snapshot.Recent != null)
+            if (snapshot.Recent != null)
             {
-                string currentKey = snapshot.Current.Key;
-                snapshot.Recent.RemoveAll(t => t != null && t.Key == currentKey);
+                var activeIds = new HashSet<string>(StringComparer.Ordinal);
+                if (snapshot.Current != null && snapshot.Current.IsActive) activeIds.Add(snapshot.Current.Id);
+                foreach (TaskActivity task in snapshot.Tasks) if (task != null && task.IsActive) activeIds.Add(task.Id);
+                foreach (TaskActivity task in snapshot.Recent)
+                    if (task != null && task.IsActive && activeIds.Add(task.Id)) snapshot.Tasks.Add(task);
+                snapshot.Recent.RemoveAll(t => t != null && activeIds.Contains(t.Id));
             }
         }
 
@@ -439,7 +467,14 @@ namespace CodexRateMonitorNative
                     if (thread == null || turn == null || (status != "running" && status != "idle" && status != "unknown"))
                     { document.Incomplete = true; continue; }
                     if (!threadIds.Add(thread)) { document.Incomplete = true; continue; }
-                    document.Threads.Add(new ThreadState { ThreadId = thread, TurnId = turn, Status = status });
+                    string attention = Text(item, "attentionKind") ?? "";
+                    DateTimeOffset observed = document.Updated;
+                    if (attention != "" && ((attention != "approval" && attention != "input") || status != "running" ||
+                        !item.TryGetValue("observedUtc", out raw) || !(raw is string) || ((string)raw).Length > 64 ||
+                        !DateTimeOffset.TryParse((string)raw, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out observed)))
+                    { document.Incomplete = true; continue; }
+                    document.Threads.Add(new ThreadState { ThreadId = thread, TurnId = turn, Status = status,
+                        AttentionKind = attention, Observed = observed.ToUniversalTime() });
                 }
                 return document;
             }

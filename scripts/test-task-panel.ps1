@@ -112,14 +112,14 @@ internal static class TaskDrawerRegression
         return view;
     }
 
-    private static int Height(object view, bool expanded = false)
+    private static int Height(object view, bool expanded = false, object settings = null)
     {
-        return (int)DrawerMethod("GetLogicalHeight", 2).Invoke(null, new object[] { view, expanded });
+        return (int)DrawerMethod("GetLogicalHeight", 3).Invoke(null, new object[] { view, expanded, settings });
     }
 
-    private static RectangleF StatisticsBounds(object view, RectangleF bounds, float scroll)
+    private static RectangleF StatisticsBounds(object view, RectangleF bounds, float scroll, object settings = null)
     {
-        return (RectangleF)DrawerMethod("GetStatisticsToggleBounds", 3).Invoke(null, new object[] { view, bounds, scroll });
+        return (RectangleF)DrawerMethod("GetStatisticsToggleBounds", 4).Invoke(null, new object[] { view, bounds, scroll, settings });
     }
 
     private static void Paint(Graphics graphics, object settings, object view, RectangleF bounds,
@@ -150,11 +150,11 @@ internal static class TaskDrawerRegression
 
     private static Bitmap Render(object settings, object view, int width, float scale, bool expanded = false)
     {
-        var bitmap = new Bitmap((int)Math.Ceiling(width * scale), (int)Math.Ceiling(Height(view, expanded) * scale), PixelFormat.Format32bppPArgb);
+        var bitmap = new Bitmap((int)Math.Ceiling(width * scale), (int)Math.Ceiling(Height(view, expanded, settings) * scale), PixelFormat.Format32bppPArgb);
         using (Graphics graphics = Graphics.FromImage(bitmap))
         {
             graphics.Clear(Color.FromArgb(247, 230, 201));
-            Paint(graphics, settings, view, new RectangleF(0, 0, width, Height(view, expanded)), scale, 0, expanded);
+            Paint(graphics, settings, view, new RectangleF(0, 0, width, Height(view, expanded, settings)), scale, 0, expanded);
         }
         return bitmap;
     }
@@ -183,10 +183,10 @@ internal static class TaskDrawerRegression
         float heightSaved = Height(original) - Height(grouped);
         RectangleF originalToggle = StatisticsBounds(original, new RectangleF(0, 0, 280, 600), 0);
         RectangleF groupedToggle = StatisticsBounds(grouped, new RectangleF(0, 0, 280, 600), 0);
-        Check(originalToggle.Top - groupedToggle.Top == heightSaved,
+        Check(Math.Abs(originalToggle.Top - groupedToggle.Top - heightSaved) <= 1,
             "grouped height and the statistics click target diverged");
         RectangleF scrolledToggle = StatisticsBounds(grouped, new RectangleF(0, 0, 280, 100), groupedToggle.Top - 50);
-        Check(scrolledToggle.Top == 50 && scrolledToggle.Height == groupedToggle.Height,
+        Check(Math.Abs(scrolledToggle.Top - 50) < 0.01 && Math.Abs(scrolledToggle.Height - groupedToggle.Height) < 0.01,
             "project grouping broke the scrolled statistics target");
         using (Bitmap five = Render(settings, grouped, 280, 1, true))
         {
@@ -238,7 +238,7 @@ internal static class TaskDrawerRegression
         {
             object settings = New("MonitorSettings"); Set(settings, "Language", language);
             object sample = Sample(language);
-            Check(Height(sample) <= 360 && Height(sample, true) <= 484,
+            Check(Height(sample) <= 480 && Height(sample, true) <= 650,
                 "five project/conversation rows exceeded the bounded height budget");
             Check((int)DrawerMethod("GetLogicalHeight", 1).Invoke(null, new object[] { sample }) == Height(sample),
                 "default drawer layout expanded statistics");
@@ -322,7 +322,7 @@ internal static class TaskDrawerRegression
             using (Bitmap singleLine = Render(settings, shortMaximum, 180, 2, true))
             using (Bitmap twoLines = Render(settings, longMaximum, 180, 2, true))
                 Check(ChangedPixels(singleLine, twoLines,
-                    new Rectangle(16, (int)((maximumToggle.Bottom + 78 + 19) * 2), 328, 26)) > 5,
+                    new Rectangle(16, (int)((maximumToggle.Bottom + (78 + 19) * 15 / 11.5) * 2), 328, 34)) > 5,
                     "long maximum conversation did not occupy its second line");
             object noProjects = Sample(language);
             Set(noProjects, "CurrentProject", null);
@@ -333,11 +333,11 @@ internal static class TaskDrawerRegression
             foreach (string kind in new[] { "Attention", "Completed" })
             {
                 object notice = NoticeSample(language, kind);
-                Check(Height(notice) == Height(sample) + 40 && Height(notice, true) <= 524,
+                Check(Math.Abs(Height(notice) - Height(sample) - 40 * 15 / 11.5) <= 1 && Height(notice, true) <= 710,
                     "inline notice did not reserve exactly its bounded two-line space");
                 RectangleF shifted = StatisticsBounds(notice,
                     new RectangleF(8, 10, 280, Height(notice, true)), 0);
-                Check(shifted.Y == statistics.Y + 40, "notice detail moved the statistics drawing without its click target");
+                Check(Math.Abs(shifted.Y - statistics.Y - 40 * 15 / 11.5) < 0.01, "notice detail moved the statistics drawing without its click target");
                 using (Bitmap renderedNotice = Render(settings, notice, 180, 2, true))
                 {
                     Check(renderedNotice.Height == Height(notice, true) * 2, "notice render height does not match its layout");
@@ -348,7 +348,7 @@ internal static class TaskDrawerRegression
                 Set(shortNotice, "NoticeDetail", "A");
                 using (Bitmap singleLine = Render(settings, shortNotice, 180, 2))
                 using (Bitmap twoLines = Render(settings, notice, 180, 2))
-                    Check(ChangedPixels(singleLine, twoLines, new Rectangle(16, 180, 328, 26)) > 5,
+                    Check(ChangedPixels(singleLine, twoLines, new Rectangle(16, 235, 328, 34)) > 5,
                         "inline notice detail did not use its second line");
                 Set(notice, "NoticeDetail", "");
                 Check(Height(notice) == Height(sample), "an empty notice reserved blank vertical space");
@@ -687,6 +687,97 @@ internal static class TaskDrawerRegression
         }
     }
 
+    private static void VerifyConcurrentCardsAndBars(string captures)
+    {
+        foreach (string language in new[] { "zh-CN", "zh-TW", "en" })
+        {
+            object settings = New("MonitorSettings"); Set(settings, "Language", language);
+            object view = Sample(language);
+            int originalHeight = Height(view);
+            RectangleF originalToggle = StatisticsBounds(view, new RectangleF(0, 0, 280, 2000), 0);
+            object other = New("TaskDrawerCurrentView");
+            Set(other, "CurrentProject", "Another project"); Set(other, "CurrentTitle", "Concurrent document review");
+            Set(other, "CurrentStatus", T("TaskStateRunning", language)); Set(other, "CurrentTokens", "2,345,678");
+            ((IList)Get(view, "OtherActive")).Add(other);
+            string summary = String.Format(T("TaskSummaryActiveMany", language), 2);
+            Set(view, "ActiveSummary", summary);
+            Check(Math.Abs(Height(view) - originalHeight - 76 * 15 / 11.5) <= 1, "a concurrent card was omitted from the drawer height");
+            IList rows = (IList)Get(view, "Recent");
+            for (int i = 0; i < rows.Count; i++) Set(rows[i], "UsageRatio", (double?)(i / 4d));
+            Check(Height(view) == originalHeight + 120, "relative usage explanation was omitted from the drawer height");
+            RectangleF moved = StatisticsBounds(view, new RectangleF(0, 0, 280, 2000), 0);
+            Check(Math.Abs(moved.Top - originalToggle.Top - 120) < 0.01, "statistics hit testing did not follow concurrent cards and usage bars");
+            RectangleF bottom = StatisticsBounds(view, new RectangleF(0, 0, 280, 160), Height(view) - 160);
+            Check(!bottom.IsEmpty && bottom.Bottom <= 160, "the statistics toggle became unreachable after scrolling parallel cards");
+            foreach (int width in new[] { 180, 280 })
+            foreach (float scale in new[] { 1f, 1.5f, 2f })
+            using (Bitmap bitmap = Render(settings, view, width, scale))
+            {
+                Check(bitmap.Height == (int)Math.Ceiling(Height(view) * scale), "parallel cards clipped at a different DPI");
+                if (!string.IsNullOrEmpty(captures) && width == 280 && scale == 2)
+                    bitmap.Save(Path.Combine(captures, "drawer-parallel-bars-" + language + ".png"));
+            }
+            MethodInfo keyMethod = overlayType.GetMethod("DrawerContentKey", Static);
+            string before = (string)keyMethod.Invoke(null, new[] { view });
+            Set(other, "CurrentTokens", "2,345,679");
+            string changed = (string)keyMethod.Invoke(null, new[] { view });
+            Check(before != changed, "a secondary active card was missing from the overlay content key");
+            Set(rows[0], "UsageRatio", (double?)0.5);
+            Check(changed != (string)keyMethod.Invoke(null, new[] { view }), "usage bar changes did not repaint the overlay");
+            using (Form overlay = (Form)Activator.CreateInstance(overlayType, new object[] { settings }))
+            {
+                Call(overlay, "SetTaskDrawerView", view);
+                Check((string)Field(overlay, "taskSummary") == summary, "collapsed status omitted the number of active tasks");
+            }
+            using (Bitmap half = Render(settings, view, 280, 1))
+            {
+                Set(rows[0], "UsageRatio", (double?)1);
+                using (Bitmap full = Render(settings, view, 280, 1))
+                    Check(!SamePixels(half, full), "relative usage bars were measured but not painted");
+            }
+        }
+    }
+
+    private static void VerifyTaskTypography(string captures)
+    {
+        object settings = New("MonitorSettings"); Set(settings, "Language", "zh-CN");
+        object view = Sample("zh-CN");
+        IList rows = (IList)Get(view, "Recent");
+        for (int i = 0; i < rows.Count; i++) Set(rows[i], "UsageRatio", (double?)(i / 4d));
+        int previousHeight = 0;
+        foreach (double size in new[] { 12d, 15d, 22d })
+        {
+            Set(Get(settings, "Style"), "TaskFontSize", size);
+            int height = Height(view, true, settings);
+            Check(height > previousHeight, "Increasing task font did not allocate taller rows");
+            previousHeight = height;
+            foreach (int width in new[] { 180, 280 })
+            foreach (float scale in new[] { 1f, 1.5f, 2f })
+            using (Bitmap bitmap = Render(settings, view, width, scale, true))
+            {
+                RectangleF toggle = StatisticsBounds(view, new RectangleF(0, 0, width, height), 0, settings);
+                Check(!toggle.IsEmpty && toggle.Bottom < height, "Font change clipped the statistics toggle");
+                RectangleF scrolled = StatisticsBounds(view, new RectangleF(0, 0, width, 100), toggle.Top - 10, settings);
+                Check(Math.Abs(scrolled.Top - 10) < 0.01 && scrolled.Bottom <= 100, "Font change desynchronized scrolling and hit testing");
+                if (!string.IsNullOrEmpty(captures) && width == 280)
+                    bitmap.Save(Path.Combine(captures, "drawer-font-" + size + "-scale-" + scale + ".png"));
+            }
+        }
+        using (Form overlay = (Form)Activator.CreateInstance(overlayType, new object[] { settings }))
+        {
+            Call(overlay, "SetTaskDrawerView", view); Call(overlay, "SetTaskDrawerExpanded", true);
+            Rectangle larger = (Rectangle)Get(overlay, "TaskDrawerBounds");
+            overlayType.GetField("taskDrawerScroll", Instance).SetValue(overlay, 100000f);
+            object smaller = Call(settings, "Clone"); Set(Get(smaller, "Style"), "TaskFontSize", 12d);
+            Call(overlay, "ApplySettings", smaller);
+            Rectangle reduced = (Rectangle)Get(overlay, "TaskDrawerBounds");
+            Check(reduced.Width == larger.Width && reduced.Height < larger.Height,
+                "Live task-font preview did not reflow the drawer independently of its width");
+            Check((float)Field(overlay, "taskDrawerScroll") < 100000f && !((Rectangle)Get(overlay, "TaskStatisticsBounds")).IsEmpty,
+                "Reducing task size left a stale scroll offset or an unreachable statistics toggle");
+        }
+    }
+
     [STAThread]
     private static int Main(string[] args)
     {
@@ -701,7 +792,7 @@ internal static class TaskDrawerRegression
             toggleType = assembly.GetType("CodexRateMonitorNative.TaskToggleRenderer", true);
             string captures = args.Length > 1 ? args[1] : "";
             if (!string.IsNullOrEmpty(captures)) Directory.CreateDirectory(captures);
-            VerifyRenderer(captures); VerifyFooter(); VerifyNoticeFooter(); VerifyOverlay(captures);
+            VerifyRenderer(captures); VerifyFooter(); VerifyNoticeFooter(); VerifyConcurrentCardsAndBars(captures); VerifyTaskTypography(captures); VerifyOverlay(captures);
             Console.WriteLine("PASS " + assertions + " task drawer assertions: one HWND, 24 drawer cycles, 16 statistics cycles, project hierarchy, max conversation, inline notices, no transient hide, content deduplication, input, hide/restore, clipping, scrolling and DPI.");
             return 0;
         }

@@ -118,6 +118,36 @@ internal static class BridgeRegression
 
     private static void Protocol()
     {
+        var flagged = new BridgeState();
+        flagged.ObserveServer("{\"method\":\"turn/started\",\"params\":{\"threadId\":\"solo\",\"turn\":{\"id\":\"v\"}}}");
+        string flagMessage = "{\"method\":\"thread/status/changed\",\"params\":{\"threadId\":\"solo\",\"status\":{\"type\":\"active\",\"activeFlags\":[\"waitingOnApproval\"]}}}";
+        var flagObserver = new LineObserver(flagged.ObserveServer, flagged.MarkIncomplete);
+        byte[] oversizedRequest = Encoding.UTF8.GetBytes(Request("17", "item/fileChange/requestApproval", "solo", "v")
+            .Replace("PRIVATE-COMMAND", new string('x', 70000)) + "\n" + flagMessage + "\n");
+        flagObserver.Push(oversizedRequest, 0, oversizedRequest.Length);
+        var flaggedThread = (Dictionary<string, object>)((object[])Snapshot(flagged)["threads"])[0];
+        Check(Requests(flagged).Length == 0 && (bool)Snapshot(flagged)["incomplete"] &&
+            flaggedThread.ContainsKey("attentionKind") && (string)flaggedThread["attentionKind"] == "approval",
+            "Single-task approval status was lost when the request frame exceeded the observation limit");
+        string flagTime = (string)flaggedThread["observedUtc"];
+        int flagSignals = 0; flagged.Changed = delegate { flagSignals++; };
+        flagged.ObserveServer(flagMessage);
+        Check(flagSignals == 0 && (string)((Dictionary<string, object>)((object[])Snapshot(flagged)["threads"])[0])["observedUtc"] == flagTime,
+            "Repeated flags refreshed their observation time or republished an unchanged snapshot");
+        flagged.ObserveServer(Request("18", "item/fileChange/requestApproval", "solo", "v"));
+        flagged.ObserveServer("{\"method\":\"thread/status/changed\",\"params\":{\"threadId\":\"solo\",\"status\":{\"type\":\"active\",\"activeFlags\":[]}}}");
+        Check((string)((Dictionary<string, object>)((object[])Snapshot(flagged)["threads"])[0])["attentionKind"] == "" && Requests(flagged).Length == 1,
+            "Clearing a runtime flag either left stale attention or cleared an exact pending request");
+        flagged.ObserveClient("{\"id\":18,\"result\":{}}");
+        flagged.ObserveServer(flagMessage.Replace("waitingOnApproval", "waitingOnUserInput"));
+        Check((string)((Dictionary<string, object>)((object[])Snapshot(flagged)["threads"])[0])["attentionKind"] == "input",
+            "Runtime user-input flag was not observed");
+        flagged.ObserveServer("{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"solo\",\"turn\":{\"id\":\"old\"}}}");
+        Check((string)((Dictionary<string, object>)((object[])Snapshot(flagged)["threads"])[0])["attentionKind"] == "input",
+            "An older turn completion cleared current runtime attention");
+        flagged.ObserveServer("{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"solo\",\"turn\":{\"id\":\"v\"}}}");
+        Check((string)((Dictionary<string, object>)((object[])Snapshot(flagged)["threads"])[0])["attentionKind"] == "",
+            "Matching turn completion retained runtime attention");
         var state = new BridgeState();
         int signals = 0;
         state.Changed = delegate { signals++; };

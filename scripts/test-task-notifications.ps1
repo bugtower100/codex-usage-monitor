@@ -38,7 +38,7 @@ internal static class TaskNotificationRegression
     private static object Task(string turn, string state, string title, string source)
     {
         object task = New("TaskActivity");
-        Set(task, "Id", "thread"); Set(task, "TurnId", turn); Set(task, "Title", title);
+        Set(task, "Id", "thread-" + turn); Set(task, "TurnId", turn); Set(task, "Title", title);
         Set(task, "Source", source); Set(task, "State", State(state));
         Set(task, "StartedAtUtc", (DateTimeOffset?)At); Set(task, "LastActivityUtc", At.AddMinutes(1));
         Set(task, "StateObservedAtUtc", At.AddMinutes(1));
@@ -319,6 +319,52 @@ internal static class TaskNotificationRegression
         Console.WriteLine("PASS project grouping overlay gate: path-only grouping changes redraw; invisible null records do not.");
     }
 
+    private static void ConcurrentTaskViews()
+    {
+        object snapshot = Snapshot();
+        object running = Task("parallel-running", "Running", "Build models", "vscode");
+        object waiting = Task("parallel-waiting", "WaitingForInput", "Review document", "vscode");
+        Set(waiting, "AttentionKind", "input"); Set(waiting, "AttentionDetail", "Choose a format");
+        Set(running, "TurnTokens", Usage(987654)); Set(waiting, "TurnTokens", Usage(123456));
+        Set(snapshot, "Current", running); Add(snapshot, "Tasks", running); Add(snapshot, "Tasks", waiting);
+        Add(snapshot, "Recent", running); Add(snapshot, "Recent", waiting);
+        object child = Task("parallel-child", "Running", "Internal review", "subagent"); Add(snapshot, "Tasks", child);
+        string before; object view = View(snapshot, true, "zh-CN", out before);
+        IList others = (IList)Get(view, "OtherActive");
+        Check((string)Get(view, "CurrentTitle") == "Review document" && others.Count == 1
+            && (string)Get(others[0], "CurrentTitle") == "Build models" && (string)Get(others[0], "CurrentTokens") == "987,654",
+            "Parallel current cards lost a main conversation, exact tokens, or attention priority");
+        Check(((string)Get(view, "ActiveSummary")).Contains("2") && ((string)Get(view, "ActiveSummary")).Contains("1")
+            && ((IList)Get(view, "Recent")).Count == 0, "Collapsed summary or recent history hid the parallel task count");
+        Set(running, "TurnTokens", Usage(987655)); string changed; View(snapshot, true, "zh-CN", out changed);
+        Check(before != changed, "A non-focused running task's token update did not invalidate the view");
+        Set(running, "State", State("Completed")); view = View(snapshot, true, "zh-CN", out changed);
+        Check(((IList)Get(view, "OtherActive")).Count == 0 && (string)Get(view, "ActiveSummary") == "",
+            "A completed conversation remained in the active cards or task count");
+        Console.WriteLine("PASS concurrent task cards: all main tasks, attention priority, exact tokens, counts and independent refresh.");
+    }
+
+    private static void RelativeTokenBars()
+    {
+        object snapshot = Snapshot();
+        long?[] tokens = { 2000000, 1000000, 0, null, Int64.MaxValue };
+        for (int i = 0; i < tokens.Length; i++)
+        {
+            object task = Task("bar-" + i, "Completed", "Usage " + i, "vscode");
+            if (tokens[i].HasValue) Set(task, "TurnTokens", Usage(tokens[i].Value));
+            Add(snapshot, "Recent", task);
+        }
+        string fingerprint; object view = View(snapshot, true, "zh-CN", out fingerprint);
+        IList recent = (IList)Get(view, "Recent");
+        Check((string)Get(recent[0], "Tokens") == "2,000,000" && (double)Get(recent[4], "UsageRatio") == 1
+            && (double)Get(recent[0], "UsageRatio") == 2000000d / Int64.MaxValue
+            && (double)Get(recent[1], "UsageRatio") == 1000000d / Int64.MaxValue,
+            "Relative bars changed precise totals, overflowed, or used a quota denominator");
+        Check((double)Get(recent[2], "UsageRatio") == 0 && Get(recent[3], "UsageRatio") == null,
+            "Zero usage and unavailable usage must remain distinct");
+        Console.WriteLine("PASS relative token bars: exact values retained, same-list maximum, large totals, zero and unknown values.");
+    }
+
     private static void CompletionEvents()
     {
         object options = New("TaskMonitorSettings");
@@ -334,12 +380,18 @@ internal static class TaskNotificationRegression
         Check(message != null && (int)Get(message, "Count") == 1 && ((string)Get(message, "Body")).StartsWith("VS Code · "),
             "VS Code completion was missing, duplicated or lost its source");
         Check(Collect(gate, live, options) == null, "same completed turn generated a second reminder");
-        object second = Snapshot(); Change(second, Task("live-two", "Completed", "Next turn", "cli"), "Completed");
+        object second = Snapshot(); object nextTurn = Task("live-two", "Completed", "Next turn", "cli");
+        Set(nextTurn, "Id", Get(task, "Id")); Change(second, nextTurn, "Completed");
         Check(Collect(gate, second, options) != null, "another turn in the same thread lost its completion reminder");
         object attention = Snapshot();
         foreach (string state in new string[] { "WaitingForInput", "Failed", "Interrupted", "Stale", "Running" })
             Change(attention, Task("attention-" + state, state, "No balloon", "vscode"), state);
         Check(Collect(gate, attention, options) == null, "non-completion state generated a distracting reminder");
+        object childDone = Snapshot();
+        Change(childDone, Task("internal-agent", "Completed", "", "subagent"), "Completed");
+        object nested = Task("nested-agent", "Completed", "Internal review", "vscode");
+        Set(nested, "ParentThreadId", "parent-thread"); Change(childDone, nested, "Completed");
+        Check(Collect(gate, childDone, options) == null, "an internal agent generated a main task completion reminder");
         object unknown = Task("", "Completed", "Unknown identity", "vscode"); Set(unknown, "StartedAtUtc", null);
         object uncertain = Snapshot(); Change(uncertain, unknown, "Completed");
         Check(Collect(gate, uncertain, options) == null, "missing turn identity generated a fabricated task completion");
@@ -420,6 +472,10 @@ internal static class TaskNotificationRegression
         object second = Snapshot(); Set(second, "Current", running);
         object other = Task("inline-other-finished", "Completed", "Another completed conversation", "vscode");
         Set(other, "TurnTokens", Usage(1234)); Change(second, other, "Completed");
+        Field(context, "taskSnapshot", second); Call(context, "NotifyTaskChanges", second);
+        view = InlineView(context, second, settings);
+        Check(Get(view, "NoticeKind").ToString() == "None" && (string)Get(view, "CurrentStatus") == "执行中",
+            "another completion overrode the still-running current task in the collapsed summary");
         Set(running, "AttentionKind", "input"); Set(running, "AttentionDetail", "Choose the output format");
         Set(running, "AttentionBlocking", (bool?)false);
         Field(context, "taskSnapshot", second); Call(context, "NotifyTaskChanges", second);
@@ -430,7 +486,7 @@ internal static class TaskNotificationRegression
         Check(Get(view, "NoticeKind").ToString() == "Attention", "notification preference hid real unresolved task state");
         Set(running, "AttentionKind", ""); Set(running, "AttentionDetail", ""); Set(running, "AttentionBlocking", null);
         view = InlineView(context, second, settings);
-        Check(Get(view, "NoticeKind").ToString() == "Completed", "resolved attention lost a completion from the same active task context");
+        Check(Get(view, "NoticeKind").ToString() == "None", "resolved attention restored an old completion over a running task");
 
         Set(options, "NotifyOnCompletion", false); view = InlineView(context, second, settings);
         Check(Get(view, "NoticeKind").ToString() == "None", "disabling completion reminders retained an old inline reminder");
@@ -447,6 +503,36 @@ internal static class TaskNotificationRegression
         Set(options, "Enabled", true); Call(context, "NotifyTaskChanges", last); view = InlineView(context, last, settings);
         Check(Get(view, "NoticeKind").ToString() == "None", "re-enabled monitoring restored a consumed completion notice");
         Console.WriteLine("PASS inline notices: persistent exact-token completions, stable duplicate scans, new-task clearing, attention priority, nonblocking requests and preference/disable cleanup.");
+    }
+
+    private static void SingleTaskApprovalRefresh()
+    {
+        object task = Task("solo-approval", "Running", "Single conversation", "vscode");
+        Set(task, "TurnTokens", Usage(1234));
+        object snapshot = Snapshot(); Set(snapshot, "Current", task); Add(snapshot, "Tasks", task);
+        string runningKey; object view = View(snapshot, true, "zh-CN", out runningKey);
+        using (Form overlay = (Form)Activator.CreateInstance(TypeOf("OverlayForm"), new object[] { New("MonitorSettings") }))
+        {
+            Call(overlay, "SetTaskDrawerView", view);
+            Set(task, "State", State("WaitingForInput")); Set(task, "AttentionKind", "approval"); Set(task, "AttentionBlocking", (bool?)true);
+            string waitingKey; view = View(snapshot, true, "zh-CN", out waitingKey);
+            Check(waitingKey != runningKey && (string)Get(view, "NoticeTitle") == "等待你批准" &&
+                ((string)Get(view, "NoticeDetail")).Contains("VS Code") && ((IList)Get(view, "OtherActive")).Count == 0,
+                "Single-task status change without token or timestamp changes did not update its approval notice");
+            Call(overlay, "SetTaskDrawerView", view);
+            Check((string)overlay.GetType().GetField("taskSummary", Instance).GetValue(overlay) == "等待你批准",
+                "Collapsed single-task summary did not show the runtime approval");
+            Call(overlay, "SetTaskDrawerExpanded", true);
+            Check(Get(overlay, "TaskDrawerExpanded").Equals(true) && (string)Get(view, "CurrentStatus") == "等待你批准",
+                "Expanded task disagreed with the collapsed approval state");
+            Set(task, "State", State("Running")); Set(task, "AttentionKind", ""); Set(task, "AttentionBlocking", null);
+            string resumedKey; view = View(snapshot, true, "zh-CN", out resumedKey);
+            Call(overlay, "SetTaskDrawerView", view); Call(overlay, "SetTaskDrawerExpanded", false);
+            Check(resumedKey == runningKey && Get(view, "NoticeKind").ToString() == "None" &&
+                (string)overlay.GetType().GetField("taskSummary", Instance).GetValue(overlay) == "执行中 · 1,234 Token",
+                "Resolved single-task approval remained in the drawer or collapsed summary");
+        }
+        Console.WriteLine("PASS single-task approval: unchanged tokens and log timestamps, collapsed/expanded notice and exact resolution.");
     }
 
     private static void HiddenOverlayNotifications()
@@ -474,7 +560,8 @@ internal static class TaskNotificationRegression
         try
         {
             assembly = Assembly.LoadFrom(args[0]);
-            DrawerContent(); MissingProjectLabels(); ProjectGroupingIdentity(); ProjectGroupingOverlayGate(); CompletionEvents(); BoundedCompletionHistory(); InlineNotices(); HiddenOverlayNotifications();
+            DrawerContent(); MissingProjectLabels(); ProjectGroupingIdentity(); ProjectGroupingOverlayGate();
+            ConcurrentTaskViews(); RelativeTokenBars(); CompletionEvents(); BoundedCompletionHistory(); InlineNotices(); SingleTaskApprovalRefresh(); HiddenOverlayNotifications();
         }
         catch (Exception error) { Console.Error.WriteLine("FAIL " + error); Environment.ExitCode = 1; }
     }

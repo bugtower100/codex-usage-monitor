@@ -115,6 +115,29 @@ internal static class CustomizationRegression
         Unchanged(before, basis, "Invalid CSS partially changed the current settings");
     }
 
+    private static void TaskTypography()
+    {
+        object legacy = Static(settingsType, "Parse", "{\"Style\":{\"FontSize\":18}}");
+        object style = Get(legacy, "Style");
+        Check(style.GetType().GetProperty("TaskFontSize") != null, "Task drawer font size is not configurable");
+        Equal((double)Get(style, "TaskFontSize"), 15, "Older settings did not receive the readable task size");
+        Equal((double)Get(style, "FontSize"), 18, "Task font migration changed the main font size");
+        object larger = Import(":root { --task-font-size: 20px; }", legacy);
+        Equal((double)Get(Get(larger, "Style"), "TaskFontSize"), 20, "CSS did not set the task size");
+        Check(Export(larger).Contains("--task-font-size: 20px;"), "CSS export omitted the task size");
+        object restored = Static(settingsType, "Parse", Json.Serialize(larger));
+        Equal((double)Get(Get(restored, "Style"), "TaskFontSize"), 20, "JSON reload lost the task size");
+        object clone = Call(larger, "Clone");
+        Equal((double)Get(Get(clone, "Style"), "TaskFontSize"), 20, "Live preview clone lost the task size");
+        Set(Get(clone, "Style"), "TaskFontSize", 22d);
+        Equal((double)Get(Get(larger, "Style"), "TaskFontSize"), 20, "Preview changed saved settings in place");
+        InvalidCss(":root { --task-font-size: 9px; }", legacy);
+        InvalidCss(":root { --task-font-size: 23px; }", legacy);
+        InvalidCss(":root { --task-font-size: NaNpx; }", legacy);
+        Set(style, "TaskFontSize", Double.NaN); Call(style, "Normalize");
+        Equal((double)Get(style, "TaskFontSize"), 15, "Nonfinite task size was not normalized");
+    }
+
     private static void SettingsAndCss()
     {
         object basis = Settings();
@@ -630,7 +653,7 @@ internal static class CustomizationRegression
             layoutType = assembly.GetType("CodexRateMonitorNative.OverlayLayout", true);
             cacheType = assembly.GetType("CodexRateMonitorNative.MascotImageCache", true);
             rendererType = assembly.GetType("CodexRateMonitorNative.OverlayRenderer", true);
-            SettingsAndCss(); HeadingAndOrnament(); HeadingWeight(); ComponentColors(); Countdown(); Layouts(); BotanicalLayouts(); StaticSurfaceRendering();
+            TaskTypography(); SettingsAndCss(); HeadingAndOrnament(); HeadingWeight(); ComponentColors(); Countdown(); Layouts(); BotanicalLayouts(); StaticSurfaceRendering();
             if (args.Length > 2) BundledThemes(args[2]);
             ImagesAndDpi(Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location), args.Length > 1 ? args[1] : "");
             Console.WriteLine("PASS " + checks + " customization assertions: CSS atomicity/round-trip/inheritance, static surface RGBA, local-time warning boundaries, layouts, image alpha and DPI dimensions.");

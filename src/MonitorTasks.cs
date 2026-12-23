@@ -15,7 +15,6 @@ namespace CodexRateMonitorNative
         private TaskCompletionNotifications taskCompletionNotifications;
         private bool taskMonitoringInitialized;
         private TaskCompletionNotification inlineTaskCompletion;
-        private string completionActiveTaskKey;
         private string lastAttentionNoticeKey;
 
         private void InitializeTaskMonitoring()
@@ -119,7 +118,6 @@ namespace CodexRateMonitorNative
             TaskCompletionNotification message = PrepareTaskNotification(next);
             if (message == null) return;
             inlineTaskCompletion = message;
-            completionActiveTaskKey = TaskDrawerContent.Key(next == null ? null : next.Current);
             // Visible overlays own their reminders. A deliberately hidden or
             // fullscreen-suppressed overlay still has the existing tray fallback.
             if (trayIcon != null && !OverlayCanShowNotice())
@@ -141,10 +139,11 @@ namespace CodexRateMonitorNative
                 return;
             }
             if (!settings.Tasks.NotifyOnCompletion) inlineTaskCompletion = null;
-            string currentKey = TaskDrawerContent.Key(taskSnapshot == null ? null : taskSnapshot.Current);
-            if (inlineTaskCompletion != null && currentKey.Length > 0 &&
-                !String.Equals(currentKey, completionActiveTaskKey, StringComparison.Ordinal))
-                inlineTaskCompletion = null;
+            TaskActivity current = TaskDrawerContent.ActiveTasks(taskSnapshot).FirstOrDefault();
+            string currentKey = TaskDrawerContent.Key(current);
+            // A completion from another conversation (or the preceding turn)
+            // must never replace the status of work that is still active.
+            if (current != null) inlineTaskCompletion = null;
             if (view.NoticeKind == TaskNoticeKind.Attention)
             {
                 string attentionKey = currentKey + "\n" + view.NoticeTitle + "\n" + view.NoticeDetail;
@@ -187,17 +186,37 @@ namespace CodexRateMonitorNative
     // Wall-clock ages and scanner timestamps deliberately do not participate.
     internal static class TaskDrawerContent
     {
+        internal static List<TaskActivity> ActiveTasks(TaskActivitySnapshot snapshot)
+        {
+            if (snapshot == null) return new List<TaskActivity>();
+            var candidates = new List<TaskActivity>();
+            if (snapshot.Current != null) candidates.Add(snapshot.Current);
+            if (snapshot.Tasks != null) candidates.AddRange(snapshot.Tasks);
+            // Select the latest turn before filtering state, so an old running
+            // copy cannot reopen a conversation whose newer turn has finished.
+            return candidates.Where(t => t != null && !t.IsSubagent)
+                .GroupBy(t => t.Id, StringComparer.Ordinal)
+                .Select(g => g.OrderByDescending(t => t.StartedAtUtc ?? t.StateObservedAtUtc)
+                    .ThenByDescending(t => t.StateObservedAtUtc).ThenByDescending(t => t.LastActivityUtc).First())
+                .Where(t => t.IsActive)
+                .OrderBy(t => String.IsNullOrEmpty(t.AttentionKind) && t.State != TaskActivityState.WaitingForInput ? 1 : 0)
+                .ThenBy(t => Object.ReferenceEquals(t, snapshot.Current) ? 0 : 1)
+                .ThenByDescending(t => t.StartedAtUtc ?? t.StateObservedAtUtc)
+                .ThenBy(t => t.Key, StringComparer.Ordinal).ToList();
+        }
+
         internal static TaskDrawerView Create(TaskActivitySnapshot snapshot, bool enabled, string language,
             out string fingerprint)
         {
             var view = new TaskDrawerView
             {
                 CurrentTitle = I18n.Translate(enabled ? "TaskDrawerIdle" : "TasksDisabled", language),
-                CurrentProject = "", MaxTaskTitle = "",
+                CurrentProject = "", MaxTaskTitle = "", ActiveSummary = "",
                 CurrentStatus = "", CurrentTokens = "—", WeekTokens = "—", MonthTokens = "—", MaxTokens = "—",
                 StatisticsNote = I18n.Translate(enabled ? "TaskDrawerStatisticsLocal" : "TasksDisabled", language)
             };
             TaskActivity current = null;
+            var active = new List<TaskActivity>();
             var recent = new List<TaskActivity>();
             if (enabled && snapshot == null)
             {
@@ -206,29 +225,21 @@ namespace CodexRateMonitorNative
             }
             else if (enabled)
             {
-                current = snapshot.Current;
-                // The latest completed turn belongs in Recent, never in Current.
-                if (current != null && (TaskLogParser.IsTerminal(current.State) || (current.State != TaskActivityState.Running &&
-                    current.State != TaskActivityState.WaitingForInput && String.IsNullOrEmpty(current.AttentionKind)))) current = null;
+                active = ActiveTasks(snapshot);
+                current = active.FirstOrDefault();
                 if (current != null)
                 {
-                    view.CurrentTitle = Title(current, language);
-                    view.CurrentProject = ProjectTitle(current, language);
-                    view.CurrentStatus = I18n.Translate(current.State == TaskActivityState.Running
-                        ? "TaskStateRunning" : "TaskStateWaitingForInput", language);
-                    view.CurrentTokens = Tokens(current.TurnTokens == null ? null : current.TurnTokens.TotalTokens);
-                    if (!String.IsNullOrEmpty(current.AttentionKind) || current.State == TaskActivityState.WaitingForInput)
+                    FillCurrent(view, current, language);
+                    foreach (TaskActivity task in active.Skip(1))
                     {
-                        view.NoticeKind = TaskNoticeKind.Attention;
-                        view.NoticeTitle = I18n.Translate(AttentionTitleKey(current.AttentionKind), language);
-                        view.NoticeDetail = SingleLine(current.AttentionDetail, 160);
-                        if (view.NoticeDetail.Length == 0)
-                        {
-                            string source = new string(SingleLine(current.Source, 80).Where(Char.IsLetterOrDigit).ToArray()).ToLowerInvariant();
-                            view.NoticeDetail = I18n.Translate(source.Contains("vscode") || source.Contains("visualstudiocode")
-                                ? "TaskNoticeReturnVsCode" : "TaskNoticeReturnCodex", language);
-                        }
-                        if (current.AttentionBlocking != false) view.CurrentStatus = view.NoticeTitle;
+                        var row = new TaskDrawerCurrentView();
+                        FillCurrent(row, task, language); view.OtherActive.Add(row);
+                    }
+                    if (active.Count > 1)
+                    {
+                        int attention = active.Count(t => !String.IsNullOrEmpty(t.AttentionKind) || t.State == TaskActivityState.WaitingForInput);
+                        view.ActiveSummary = String.Format(CultureInfo.InvariantCulture,
+                            I18n.Translate(attention > 0 ? "TaskSummaryAttentionMany" : "TaskSummaryActiveMany", language), active.Count, attention);
                     }
                 }
                 view.WeekTokens = Tokens(snapshot.WeekTokens);
@@ -244,14 +255,12 @@ namespace CodexRateMonitorNative
                     snapshot.StatisticsLoading ? "TaskDrawerStatisticsLoading" :
                     snapshot.StatisticsPartial ? "TaskDrawerStatisticsPartial" : "TaskDrawerStatisticsLocal";
                 view.StatisticsNote = I18n.Translate(note, language);
-                var keys = new HashSet<string>(StringComparer.Ordinal);
-                string currentKey = Key(current);
-                if (currentKey.Length > 0) keys.Add(currentKey);
+                var keys = new HashSet<string>(active.Select(t => t.Id), StringComparer.Ordinal);
                 if (snapshot.Recent != null)
                     foreach (TaskActivity task in snapshot.Recent)
                     {
-                        if (task == null) continue;
-                        string key = Key(task);
+                        if (task == null || task.IsSubagent) continue;
+                        string key = task.Id;
                         if (key.Length > 0 && !keys.Add(key)) continue;
                         recent.Add(task);
                         view.Recent.Add(new TaskDrawerRow {
@@ -260,13 +269,28 @@ namespace CodexRateMonitorNative
                             Tokens = Tokens(task.TurnTokens == null ? null : task.TurnTokens.TotalTokens) });
                         if (recent.Count == 5) break;
                     }
+                long maximum = recent.Select(t => t.TurnTokens == null ? null : t.TurnTokens.TotalTokens)
+                    .Where(t => t.HasValue && t.Value >= 0).Select(t => t.Value).DefaultIfEmpty(0).Max();
+                for (int i = 0; i < recent.Count; i++)
+                {
+                    long? total = recent[i].TurnTokens == null ? null : recent[i].TurnTokens.TotalTokens;
+                    if (total.HasValue && total.Value >= 0)
+                        view.Recent[i].UsageRatio = maximum > 0 ? (double)total.Value / maximum : 0;
+                }
             }
             var content = new StringBuilder();
             Append(content, I18n.ResolveLanguage(language));
             Append(content, Key(current));
             foreach (string value in new string[] { view.CurrentTitle, view.CurrentProject, view.CurrentStatus, view.CurrentTokens,
                 view.WeekTokens, view.MonthTokens, view.MaxTokens, view.MaxTaskTitle, view.StatisticsNote,
-                view.NoticeKind.ToString(), view.NoticeTitle, view.NoticeDetail }) Append(content, value);
+                view.NoticeKind.ToString(), view.NoticeTitle, view.NoticeDetail, view.ActiveSummary }) Append(content, value);
+            for (int i = 0; i < view.OtherActive.Count; i++)
+            {
+                TaskDrawerCurrentView row = view.OtherActive[i];
+                Append(content, Key(active[i + 1]));
+                foreach (string value in new[] { row.CurrentTitle, row.CurrentProject, row.CurrentStatus, row.CurrentTokens,
+                    row.NoticeKind.ToString(), row.NoticeTitle, row.NoticeDetail }) Append(content, value);
+            }
             for (int i = 0; i < recent.Count; i++)
             {
                 Append(content, Key(recent[i]));
@@ -274,15 +298,37 @@ namespace CodexRateMonitorNative
                 Append(content, view.Recent[i].ProjectKey);
                 Append(content, view.Recent[i].Title);
                 Append(content, view.Recent[i].Tokens);
+                Append(content, view.Recent[i].UsageRatio.HasValue ? view.Recent[i].UsageRatio.Value.ToString("R", CultureInfo.InvariantCulture) : "");
             }
             fingerprint = content.ToString();
             return view;
+        }
+
+        private static void FillCurrent(TaskDrawerCurrentView view, TaskActivity current, string language)
+        {
+            view.CurrentTitle = Title(current, language);
+            view.CurrentProject = ProjectTitle(current, language);
+            view.CurrentStatus = I18n.Translate(current.State == TaskActivityState.Running
+                ? "TaskStateRunning" : "TaskStateWaitingForInput", language);
+            view.CurrentTokens = Tokens(current.TurnTokens == null ? null : current.TurnTokens.TotalTokens);
+            if (String.IsNullOrEmpty(current.AttentionKind) && current.State != TaskActivityState.WaitingForInput) return;
+            view.NoticeKind = TaskNoticeKind.Attention;
+            view.NoticeTitle = I18n.Translate(AttentionTitleKey(current.AttentionKind), language);
+            view.NoticeDetail = SingleLine(current.AttentionDetail, 160);
+            if (view.NoticeDetail.Length == 0)
+            {
+                string source = new string(SingleLine(current.Source, 80).Where(Char.IsLetterOrDigit).ToArray()).ToLowerInvariant();
+                view.NoticeDetail = I18n.Translate(source.Contains("vscode") || source.Contains("visualstudiocode")
+                    ? "TaskNoticeReturnVsCode" : "TaskNoticeReturnCodex", language);
+            }
+            if (current.AttentionBlocking != false) view.CurrentStatus = view.NoticeTitle;
         }
 
         private static string AttentionTitleKey(string kind)
         {
             if (kind == "input") return "TaskNoticeInput";
             if (kind == "permissions") return "TaskNoticePermissions";
+            if (kind == "approval") return "TaskNoticeApproval";
             if (kind == "command-approval") return "TaskNoticeCommandApproval";
             if (kind == "file-approval") return "TaskNoticeFileApproval";
             if (kind == "external") return "TaskNoticeExternal";
@@ -383,7 +429,7 @@ namespace CodexRateMonitorNative
             if (snapshot.Changes != null)
                 foreach (TaskActivityChange change in snapshot.Changes)
                 {
-                    if (change == null || change.Task == null || change.State != TaskActivityState.Completed) continue;
+                    if (change == null || change.Task == null || change.Task.IsSubagent || change.State != TaskActivityState.Completed) continue;
                     if (!Remember(change.Task)) continue;
                     // Consume the event while reminders are disabled too; a
                     // later preference change must not replay an old completion.

@@ -1461,6 +1461,7 @@ namespace CodexRateMonitorNative
             }
 
             UpdateOverlayLayout();
+            ClampTaskDrawerScroll();
 
             if (IsDesktopPresentation && IsHandleCreated && NativeMethods.IsWindowVisible(Handle))
                 ShowDesktop();
@@ -3452,6 +3453,7 @@ namespace CodexRateMonitorNative
         public double CornerRadius { get; set; }
         public double FontSize { get; set; }
         public double ResetFontSize { get; set; }
+        public double TaskFontSize { get; set; }
         public string FontFamily { get; set; }
         public string HeadingFontFamily { get; set; }
         public int HeadingFontWeight { get; set; }
@@ -3487,6 +3489,7 @@ namespace CodexRateMonitorNative
             CornerRadius = 14;
             FontSize = 14;
             ResetFontSize = 13;
+            TaskFontSize = 15;
             FontFamily = "Microsoft JhengHei UI";
             HeadingFontFamily = "";
             HeadingFontWeight = 700;
@@ -3519,6 +3522,7 @@ namespace CodexRateMonitorNative
             CornerRadius = Math.Max(0, Math.Min(20, CornerRadius));
             FontSize = Math.Max(10, Math.Min(22, FontSize));
             ResetFontSize = Math.Max(9, Math.Min(18, ResetFontSize));
+            TaskFontSize = CustomizationValues.ClampFinite(TaskFontSize, 12, 22, 15);
             if (string.IsNullOrWhiteSpace(FontFamily))
                 FontFamily = "Microsoft JhengHei UI";
             HeadingFontFamily = NormalizeHeadingFontFamily(HeadingFontFamily);
@@ -3555,6 +3559,7 @@ namespace CodexRateMonitorNative
             CornerRadius = 14;
             FontSize = 15;
             ResetFontSize = 11;
+            TaskFontSize = 15;
             FontFamily = "Microsoft JhengHei UI";
             HeadingFontFamily = BundledHeadingFont.FamilyName;
             HeadingFontWeight = 400;
@@ -3617,6 +3622,7 @@ namespace CodexRateMonitorNative
                 CornerRadius = CornerRadius,
                 FontSize = FontSize,
                 ResetFontSize = ResetFontSize,
+                TaskFontSize = TaskFontSize,
                 FontFamily = FontFamily,
                 HeadingFontFamily = HeadingFontFamily,
                 HeadingFontWeight = HeadingFontWeight,

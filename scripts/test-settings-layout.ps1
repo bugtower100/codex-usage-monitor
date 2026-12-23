@@ -176,6 +176,11 @@ internal static class SettingsLayoutSmoke
             int before = previews;
             scale.Value = 110;
             Check(previews > before, "changing an input stopped live preview");
+            var taskFont = (NumericUpDown)formType.GetField("taskFontSize", PrivateInstance).GetValue(form);
+            Check(taskFont.Minimum == 12 && taskFont.Maximum == 22 && taskFont.Value == 15,
+                "Task font input did not expose the readable default and supported range");
+            before = previews; taskFont.Value = 20;
+            Check(previews > before, "Task font input did not update the live overlay preview");
             var usagePanels = (ComboBox)formType.GetField("usagePanels", PrivateInstance).GetValue(form);
             before = previews;
             usagePanels.SelectedIndex = 2;
@@ -198,6 +203,8 @@ internal static class SettingsLayoutSmoke
             Check((string)typeof(T).GetProperty("UsagePanels").GetValue(saved, null) == "weekly",
                 "save lost the weekly panel selection");
             object style = typeof(T).GetProperty("Style").GetValue(saved, null);
+            Check((double)style.GetType().GetProperty("TaskFontSize").GetValue(style, null) == 20,
+                "Save lost the task drawer font size");
             Check(Math.Abs((double)style.GetType().GetProperty("Scale").GetValue(style, null) - 1.1) < 0.001,
                 "save lost the edited input");
             object layout = typeof(T).GetProperty("Layout").GetValue(saved, null);

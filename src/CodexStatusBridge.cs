@@ -632,7 +632,7 @@ namespace CodexRateMonitorBridge
                         Dictionary<string, object> known = Find(threads, "threadId", thread);
                         if (method == "turn/started" || known == null || turn.Length == 0 ||
                             (string)known["turnId"] == "" || (string)known["turnId"] == turn)
-                            changed = SetThread(thread, turn, method == "turn/started" ? "running" : "idle");
+                            changed = SetThread(thread, turn, method == "turn/started" ? "running" : "idle", "");
                         if (method == "turn/completed" && turn.Length > 0)
                             changed |= requests.RemoveAll(r => (string)r["threadId"] == thread && (string)r["turnId"] == turn) > 0;
                     }
@@ -646,9 +646,12 @@ namespace CodexRateMonitorBridge
                         var status = Value(parameters, "status") as Dictionary<string, object>;
                         string type = status == null ? null : Value(status, "type") as string;
                         string state = type == "active" ? "running" : type == "idle" || type == "notLoaded" ? "idle" : "unknown";
+                        var flags = status == null ? null : Value(status, "activeFlags") as object[];
+                        string attention = flags == null ? null : Array.IndexOf(flags, "waitingOnApproval") >= 0 ? "approval" :
+                            Array.IndexOf(flags, "waitingOnUserInput") >= 0 ? "input" : "";
                         Dictionary<string, object> known = Find(threads, "threadId", thread);
                         if (turn.Length == 0 && known != null) turn = (string)known["turnId"];
-                        changed = SetThread(thread, turn, state);
+                        changed = SetThread(thread, turn, state, attention);
                         // Non-blocking user-input requests can coexist with an
                         // active/idle status. Only exact resolution clears them.
                     }
@@ -658,18 +661,28 @@ namespace CodexRateMonitorBridge
             if (changed && Changed != null) Changed();
         }
 
-        private bool SetThread(string thread, string turn, string status)
+        private bool SetThread(string thread, string turn, string status, string attention = null)
         {
             Dictionary<string, object> known = Find(threads, "threadId", thread);
+            // Runtime flags provide a real waiting signal even when a large
+            // approval frame could not be indexed. Keep them separate from
+            // request IDs: an empty flag list cannot resolve an exact request.
+            if (status != "running") attention = "";
             if (known != null)
             {
-                bool changed = (string)known["turnId"] != turn || (string)known["status"] != status;
-                if (changed) { known["turnId"] = turn; known["status"] = status; }
+                if (attention == null) attention = (string)known["turnId"] == turn ? (string)known["attentionKind"] : "";
+                bool changed = (string)known["turnId"] != turn || (string)known["status"] != status || (string)known["attentionKind"] != attention;
+                if (changed)
+                {
+                    known["turnId"] = turn; known["status"] = status; known["attentionKind"] = attention;
+                    known["observedUtc"] = DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture);
+                }
                 threads.Remove(known); threads.Add(known);
                 return changed;
             }
             if (threads.Count == 32) { threads.RemoveAt(0); incomplete = true; }
-            threads.Add(new Dictionary<string, object> { { "threadId", thread }, { "turnId", turn }, { "status", status } });
+            threads.Add(new Dictionary<string, object> { { "threadId", thread }, { "turnId", turn }, { "status", status },
+                { "attentionKind", attention ?? "" }, { "observedUtc", DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture) } });
             return true;
         }
 

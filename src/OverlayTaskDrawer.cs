@@ -58,7 +58,9 @@ namespace CodexRateMonitorNative
             taskDrawerView = value;
             taskSummary = value == null ? I18n.T("TasksLoading") :
                 string.IsNullOrEmpty(value.CurrentStatus) ? value.CurrentTitle : value.CurrentStatus;
-            if (value != null && value.NoticeKind != TaskNoticeKind.None)
+            if (value != null && !string.IsNullOrEmpty(value.ActiveSummary))
+                taskSummary = value.ActiveSummary;
+            else if (value != null && value.NoticeKind != TaskNoticeKind.None)
                 taskSummary = value.NoticeTitle;
             else if (value != null && !string.IsNullOrEmpty(value.CurrentTokens) && value.CurrentTokens != "—")
                 taskSummary += " · " + value.CurrentTokens + " Token";
@@ -77,8 +79,16 @@ namespace CodexRateMonitorNative
             var key = new StringBuilder();
             foreach (string value in new[] { view.CurrentProject, view.CurrentTitle, view.CurrentStatus, view.CurrentTokens,
                 view.WeekTokens, view.MonthTokens, view.MaxTokens, view.MaxTaskTitle, view.StatisticsNote,
-                view.NoticeKind.ToString(), view.NoticeTitle, view.NoticeDetail })
+                view.NoticeKind.ToString(), view.NoticeTitle, view.NoticeDetail, view.ActiveSummary })
                 AppendDrawerKey(key, value);
+            if (view.OtherActive != null)
+                foreach (TaskDrawerCurrentView current in view.OtherActive)
+                {
+                    if (current == null) continue;
+                    foreach (string value in new[] { current.CurrentProject, current.CurrentTitle, current.CurrentStatus,
+                        current.CurrentTokens, current.NoticeKind.ToString(), current.NoticeTitle, current.NoticeDetail })
+                        AppendDrawerKey(key, value);
+                }
             if (view.Recent != null)
             {
                 int count = 0;
@@ -89,6 +99,7 @@ namespace CodexRateMonitorNative
                     AppendDrawerKey(key, row.ProjectKey);
                     AppendDrawerKey(key, row.Title);
                     AppendDrawerKey(key, row.Tokens);
+                    AppendDrawerKey(key, row.UsageRatio.HasValue ? row.UsageRatio.Value.ToString("R", System.Globalization.CultureInfo.InvariantCulture) : "");
                     if (++count == 5) break;
                 }
             }
@@ -199,7 +210,7 @@ namespace CodexRateMonitorNative
         {
             if (!taskPanelExpanded) return 0;
             float scale = OverlayRenderer.GetScale(SurfaceSettings, overlayDpi);
-            int desired = (int)Math.Ceiling(TaskDrawerRenderer.GetLogicalHeight(taskDrawerView, taskStatisticsExpanded) * scale);
+            int desired = (int)Math.Ceiling(TaskDrawerRenderer.GetLogicalHeight(taskDrawerView, taskStatisticsExpanded, SurfaceSettings) * scale);
             Rectangle work = Screen.FromRectangle(new Rectangle(pendingSurfaceLocation ?? Location, baseSize)).WorkingArea;
             // Keep a useful viewport when the user deliberately makes the base
             // strip larger than the display; ordinary layouts fit the work area.
@@ -235,7 +246,7 @@ namespace CodexRateMonitorNative
             float scale = OverlayRenderer.GetScale(SurfaceSettings, overlayDpi);
             RectangleF logical = TaskDrawerRenderer.GetStatisticsToggleBounds(taskDrawerView,
                 new RectangleF(drawer.X / scale, drawer.Y / scale,
-                    drawer.Width / scale, drawer.Height / scale), taskDrawerScroll);
+                    drawer.Width / scale, drawer.Height / scale), taskDrawerScroll, SurfaceSettings);
             if (logical.IsEmpty) return Rectangle.Empty;
             return Rectangle.Intersect(drawer, Rectangle.FromLTRB(
                 (int)Math.Floor(logical.Left * scale), (int)Math.Floor(logical.Top * scale),
@@ -246,7 +257,7 @@ namespace CodexRateMonitorNative
         {
             if (!taskPanelExpanded) { taskDrawerScroll = 0; return; }
             float scale = OverlayRenderer.GetScale(SurfaceSettings, overlayDpi);
-            float maximum = Math.Max(0, TaskDrawerRenderer.GetLogicalHeight(taskDrawerView, taskStatisticsExpanded) -
+            float maximum = Math.Max(0, TaskDrawerRenderer.GetLogicalHeight(taskDrawerView, taskStatisticsExpanded, SurfaceSettings) -
                 GetTaskDrawerPixelBounds().Height / scale);
             taskDrawerScroll = Math.Max(0, Math.Min(taskDrawerScroll, maximum));
         }

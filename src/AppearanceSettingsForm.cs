@@ -40,6 +40,7 @@ namespace CodexRateMonitorNative
         private readonly ComboBox fontFamily;
         private readonly NumericUpDown fontSize;
         private readonly NumericUpDown resetFontSize;
+        private readonly NumericUpDown taskFontSize;
         private readonly NumericUpDown scale;
         private decimal lastScaleInput;
         private readonly NumericUpDown opacity;
@@ -349,6 +350,7 @@ namespace CodexRateMonitorNative
 
             fontSize = CreateNumber(10, 22, 1, 0);
             resetFontSize = CreateNumber(9, 18, 1, 0);
+            taskFontSize = CreateNumber(12, 22, 1, 0);
             scale = CreateNumber((decimal)(StyleSettings.MinimumScale * 100),
                 (decimal)(StyleSettings.MaximumScale * 100), 1, 2);
             opacity = CreateNumber(50, 100, 5, 0);
@@ -638,6 +640,7 @@ namespace CodexRateMonitorNative
             AddField(table, 0, 2, I18n.T("Scale"), scale, "%");
             AddField(table, 2, 2, I18n.T("Opacity"), opacity, "%");
             AddField(table, 0, 3, I18n.T("CornerRadius"), cornerRadius);
+            AddField(table, 2, 3, I18n.T("TaskFontSize"), taskFontSize);
             return table;
         }
 
@@ -1079,6 +1082,7 @@ namespace CodexRateMonitorNative
                 fontFamily.Text = working.Style.FontFamily;
                 fontSize.Value = ClampDecimal((decimal)working.Style.FontSize, fontSize);
                 resetFontSize.Value = ClampDecimal((decimal)working.Style.ResetFontSize, resetFontSize);
+                taskFontSize.Value = ClampDecimal((decimal)working.Style.TaskFontSize, taskFontSize);
                 scale.Value = ClampDecimal(Math.Round((decimal)(working.Style.Scale * 100), 2), scale);
                 lastScaleInput = scale.Value;
                 opacity.Value = ClampDecimal((decimal)(working.Style.Opacity * 100), opacity);
@@ -1180,6 +1184,7 @@ namespace CodexRateMonitorNative
                 : fontFamily.Text.Trim();
             working.Style.FontSize = (double)fontSize.Value;
             working.Style.ResetFontSize = (double)resetFontSize.Value;
+            working.Style.TaskFontSize = (double)taskFontSize.Value;
             // The displayed percentage may be rounded after legacy migration.
             // Preserve its exact scale unless the user actually edits this input.
             if (scale.Value != lastScaleInput)

@@ -87,6 +87,16 @@ namespace CodexRateMonitorNative
                 ? "@" + StartedAtUtc.Value.UtcDateTime.Ticks.ToString(CultureInfo.InvariantCulture) : "@unknown"); }
         }
         internal bool HasTurnRecord { get; set; }
+        internal bool IsSubagent
+        {
+            get { return String.Equals(Source, "subagent", StringComparison.OrdinalIgnoreCase)
+                || !String.IsNullOrEmpty(ParentThreadId); }
+        }
+        internal bool IsActive
+        {
+            get { return !IsSubagent && !TaskLogParser.IsTerminal(State) &&
+                (State == TaskActivityState.Running || State == TaskActivityState.WaitingForInput || !String.IsNullOrEmpty(AttentionKind)); }
+        }
         internal bool TokenHistoryIncomplete { get; set; }
         internal bool AccountingReset { get; set; }
         internal Dictionary<DateTime, long> DailyTokens { get; set; }
@@ -350,6 +360,11 @@ namespace CodexRateMonitorNative
             Activity.AgentRole = Clean(Text(payload, "agent_role"), 80);
             if (Activity.AgentRole.Length == 0) Activity.AgentRole = Clean(Text(payload, "agent_type"), 80);
             Activity.ParentThreadId = Clean(Text(payload, "parent_thread_id"), 160);
+            var sourceInfo = Object(payload, "source");
+            var subagent = sourceInfo == null ? null : Object(sourceInfo, "subagent");
+            var spawn = subagent == null ? null : Object(subagent, "thread_spawn");
+            if (Activity.ParentThreadId.Length == 0 && spawn != null)
+                Activity.ParentThreadId = Clean(Text(spawn, "parent_thread_id"), 160);
             string title = Text(payload, "title");
             if (title.Length > 0 && !Activity.HasTurnRecord) Activity.Title = Clean(title, 120);
             if (Activity.LastActivityUtc == default(DateTimeOffset)) Activity.LastActivityUtc = at;
@@ -467,7 +482,7 @@ namespace CodexRateMonitorNative
                 var item = Object(payload, "item");
                 if (item == null) return;
                 string itemType = Text(item, "type");
-                if (itemType == "user_message" || itemType == "userMessage") ReadUserContent(item);
+                if (itemType == "user_message" || itemType == "userMessage" || itemType == "UserMessage") ReadUserContent(item);
                 else if (itemType == "plan") ReadPlan(item);
                 Touch(at);
             }
@@ -739,7 +754,6 @@ namespace CodexRateMonitorNative
 
         private static int RequestHeadingEnd(string content)
         {
-            const string heading = "My request for Codex:";
             int start = 0;
             while (start < content.Length)
             {
@@ -747,11 +761,14 @@ namespace CodexRateMonitorNative
                 if (end < 0) end = content.Length;
                 int word = start;
                 while (word < end && (content[word] == '#' || content[word] == ' ' || content[word] == '\t')) word++;
-                int after = word + heading.Length;
-                if (after <= end && String.Compare(content, word, heading, 0, heading.Length, StringComparison.OrdinalIgnoreCase) == 0)
+                foreach (string heading in new[] { "My request for Codex:", "My request:" })
                 {
-                    while (after < end && Char.IsWhiteSpace(content[after])) after++;
-                    if (after == end) return end < content.Length ? end + 1 : end;
+                    int after = word + heading.Length;
+                    if (after <= end && String.Compare(content, word, heading, 0, heading.Length, StringComparison.OrdinalIgnoreCase) == 0)
+                    {
+                        while (after < end && Char.IsWhiteSpace(content[after])) after++;
+                        if (after == end) return end < content.Length ? end + 1 : end;
+                    }
                 }
                 start = end + 1;
             }
@@ -836,12 +853,17 @@ namespace CodexRateMonitorNative
         private const int MaximumHistoryReadPerScan = 4 * 1024 * 1024;
         private const int MaximumReadPerFile = 1024 * 1024;
         private const int MaximumReadPerScan = 8 * 1024 * 1024;
+        private const int MaximumSessionIndexBytes = 4 * 1024 * 1024;
         private readonly object snapshotLock = new object();
         private readonly object changedLock = new object();
         private readonly object watcherLock = new object();
         private readonly Dictionary<string, FileCursor> files = new Dictionary<string, FileCursor>(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> changedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private readonly string sessionsDirectory;
+        private readonly string sessionIndexPath;
+        private readonly Dictionary<string, string> sessionTitles = new Dictionary<string, string>(StringComparer.Ordinal);
+        private long sessionIndexLength = -1;
+        private DateTime sessionIndexWriteUtc;
         private readonly DateTimeOffset startedAtUtc;
         private readonly TimeZoneInfo localZone;
         private readonly TaskLiveStatusReader liveStatusReader;
@@ -872,6 +894,7 @@ namespace CodexRateMonitorNative
         {
             liveStatusReader = liveReader;
             sessionsDirectory = Path.Combine(Path.GetFullPath(codexHome), "sessions");
+            sessionIndexPath = Path.Combine(Path.GetFullPath(codexHome), "session_index.jsonl");
             startedAtUtc = startedUtc; localZone = zone;
             snapshot = new TaskActivitySnapshot { SourceDirectory = sessionsDirectory, IsInitialScan = true };
         }
@@ -998,10 +1021,6 @@ namespace CodexRateMonitorNative
                 catch (UnauthorizedAccessException) { partial = true; }
                 if (remaining <= 0) { partial = true; break; }
             }
-            next.Tasks = files.Values.Select(c => Prepare(c.Parser.Activity, now))
-                .Where(t => t.LastActivityUtc != default(DateTimeOffset))
-                .GroupBy(t => t.Id, StringComparer.Ordinal).Select(g => g.OrderByDescending(t => t.LastActivityUtc).First())
-                .OrderBy(t => Rank(t.State)).ThenByDescending(t => t.LastActivityUtc).Take(32).ToList();
             AddLiveChanges(next, transitions, suppress);
             AdvanceHistory(now);
             PopulateDrawer(next, now, today);
@@ -1025,6 +1044,7 @@ namespace CodexRateMonitorNative
             foreach (TaskActivityChange change in transitions)
             {
                 TaskActivity task = change.Task;
+                if (task.IsSubagent) continue;
                 bool attention = task.State == TaskActivityState.WaitingForInput;
                 if (!TaskLogParser.IsTerminal(task.State) && !attention) continue;
                 // Record timestamps, rather than the last scan clock, decide
@@ -1121,10 +1141,86 @@ namespace CodexRateMonitorNative
             }
         }
 
+        private void RefreshSessionTitles()
+        {
+            try
+            {
+                var info = new FileInfo(sessionIndexPath);
+                if (!info.Exists) { sessionTitles.Clear(); sessionIndexLength = -1; return; }
+                if (info.Length == sessionIndexLength && info.LastWriteTimeUtc == sessionIndexWriteUtc) return;
+                // The append-only sidecar supplies user-visible names. It does
+                // not define activity order, project identity or token totals.
+                byte[] bytes = new byte[(int)Math.Min(info.Length, MaximumSessionIndexBytes)];
+                long offset = info.Length - bytes.Length;
+                int read = 0;
+                using (var stream = new FileStream(sessionIndexPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                {
+                    stream.Seek(offset, SeekOrigin.Begin);
+                    int count;
+                    while (read < bytes.Length && (count = stream.Read(bytes, read, bytes.Length - read)) > 0) read += count;
+                }
+                string content = Encoding.UTF8.GetString(bytes, 0, read);
+                int start = offset > 0 ? content.IndexOf('\n') + 1 : 0;
+                if (offset > 0 && start == 0) return;
+                var titles = new Dictionary<string, string>(StringComparer.Ordinal);
+                var serializer = new JavaScriptSerializer { MaxJsonLength = TaskLogParser.MaximumLineBytes, RecursionLimit = 8 };
+                foreach (string line in content.Substring(start).Split('\n'))
+                {
+                    if (String.IsNullOrWhiteSpace(line) || line.Length > TaskLogParser.MaximumLineBytes) continue;
+                    try
+                    {
+                        var entry = serializer.DeserializeObject(line) as Dictionary<string, object>;
+                        object id, name;
+                        if (entry == null || !entry.TryGetValue("id", out id) || !(id is string)
+                            || !entry.TryGetValue("thread_name", out name) || !(name is string)) continue;
+                        string key = TaskLogParser.Clean((string)id, 160), title = TaskLogParser.Clean((string)name, 120);
+                        if (key.Length > 0 && title.Length > 0) titles[key] = title;
+                    }
+                    catch (ArgumentException) { }
+                    catch (InvalidOperationException) { }
+                }
+                sessionTitles.Clear();
+                foreach (var pair in titles) sessionTitles[pair.Key] = pair.Value;
+                sessionIndexLength = info.Length; sessionIndexWriteUtc = info.LastWriteTimeUtc;
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+
+        private TaskActivity PrepareConversation(TaskActivity source, IEnumerable<TaskActivity> turns, DateTimeOffset now)
+        {
+            TaskActivity task = Prepare(source, now);
+            string title;
+            if (sessionTitles.TryGetValue(task.Id, out title)) task.Title = title;
+            else if (String.IsNullOrEmpty(task.Title))
+            {
+                TaskActivity named = turns.Where(t => t.Id == task.Id && !String.IsNullOrEmpty(t.Title))
+                    .OrderByDescending(t => t.LastActivityUtc).FirstOrDefault();
+                if (named != null) task.Title = named.Title;
+            }
+            return task;
+        }
+
         private void PopulateDrawer(TaskActivitySnapshot next, DateTimeOffset now, DateTime today)
         {
-            var liveKeys = new HashSet<string>(files.Values.Where(c => c.Parser.Activity.HasTurnRecord)
-                .Select(c => c.Parser.Activity.Key), StringComparer.Ordinal);
+            RefreshSessionTitles();
+            var liveActivities = new List<TaskActivity>();
+            foreach (var pair in files)
+            {
+                TaskActivity activity = pair.Value.Parser.Activity;
+                FileCursor history;
+                // A long-running turn can start before the bounded tail. Once
+                // its full history catches up, recover the recorded live state.
+                if (!activity.HasTurnRecord && historyFiles.TryGetValue(pair.Key, out history)
+                    && history.IsCaughtUpWith(pair.Value) && !history.HasSkippedLine && history.Parser.InvalidRecords == 0
+                    && history.Parser.HasSessionIdentity && history.Parser.Activity.Id == activity.Id)
+                    activity = history.Parser.Activity;
+                liveActivities.Add(activity);
+            }
+            next.Tasks = liveActivities.Where(t => !t.IsSubagent && t.LastActivityUtc != default(DateTimeOffset))
+                .GroupBy(t => t.Id, StringComparer.Ordinal).Select(g => g.OrderByDescending(t => t.LastActivityUtc).First())
+                .OrderBy(t => Rank(t.State)).ThenByDescending(t => t.LastActivityUtc).Select(t => Prepare(t, now)).ToList();
+            var liveKeys = new HashSet<string>(liveActivities.Where(t => t.HasTurnRecord).Select(t => t.Key), StringComparer.Ordinal);
             // This dictionary copies references only. Preparing a display row
             // deep-clones its accounting, so do that only for the six visible
             // rows rather than for up to 20,000 indexed turns every refresh.
@@ -1139,16 +1235,34 @@ namespace CodexRateMonitorNative
                     turns[live.Key] = EnrichMetadata(live, previous);
                 else turns[live.Key] = EnrichMetadata(previous, live);
             }
-            var current = turns.Where(pair => liveKeys.Contains(pair.Key) &&
-                (!String.IsNullOrEmpty(pair.Value.AttentionKind) || pair.Value.State == TaskActivityState.WaitingForInput
-                    || (pair.Value.State == TaskActivityState.Running && now - pair.Value.LastActivityUtc <= TimeSpan.FromMinutes(5))))
-                .OrderBy(pair => String.IsNullOrEmpty(pair.Value.AttentionKind) ? 1 : 0)
-                .ThenByDescending(pair => pair.Value.StartedAtUtc ?? pair.Value.StateObservedAtUtc)
-                .ThenBy(pair => pair.Key, StringComparer.Ordinal).FirstOrDefault();
-            next.Current = current.Value == null ? null : Prepare(current.Value, now);
-            next.Recent = turns.Where(pair => pair.Key != current.Key)
-                .OrderByDescending(pair => pair.Value.FinishedAtUtc ?? pair.Value.StartedAtUtc ?? pair.Value.LastActivityUtc)
-                .ThenBy(pair => pair.Key, StringComparer.Ordinal).Take(5).Select(pair => Prepare(pair.Value, now)).ToList();
+            // Keep accounting per turn, but display only the newest turn of
+            // each main conversation. Internal agents must not fill the drawer.
+            var conversations = turns.Values.Where(t => !t.IsSubagent)
+                .OrderByDescending(t => t.LastActivityUtc).ThenByDescending(t => t.StartedAtUtc)
+                .ThenBy(t => t.Key, StringComparer.Ordinal)
+                .GroupBy(t => t.Id, StringComparer.Ordinal).Select(g => g.First()).ToList();
+            var active = conversations.Where(t => liveKeys.Contains(t.Key) &&
+                (!String.IsNullOrEmpty(t.AttentionKind) || t.State == TaskActivityState.WaitingForInput
+                    || (t.State == TaskActivityState.Running && now - t.LastActivityUtc <= TimeSpan.FromMinutes(5))))
+                .OrderBy(t => String.IsNullOrEmpty(t.AttentionKind) ? 1 : 0)
+                .ThenByDescending(t => t.StartedAtUtc ?? t.StateObservedAtUtc)
+                .ThenBy(t => t.Key, StringComparer.Ordinal).ToList();
+            TaskActivity current = active.FirstOrDefault();
+            var activeIds = new HashSet<string>(active.Select(t => t.Id), StringComparer.Ordinal);
+            next.Current = current == null ? null : PrepareConversation(current, turns.Values, now);
+            next.Recent = conversations.Where(t => !activeIds.Contains(t.Id))
+                .Take(5).Select(t => PrepareConversation(t, turns.Values, now)).ToList();
+            // Every live main conversation needs the same display metadata and
+            // indexed accounting, including the ones outside the focus card.
+            var latestById = conversations.ToDictionary(t => t.Id, StringComparer.Ordinal);
+            next.Tasks = next.Tasks.Select(t => {
+                TaskActivity latest;
+                latestById.TryGetValue(t.Id, out latest);
+                TaskActivity task = PrepareConversation(EnrichMetadata(t, latest), turns.Values, now);
+                if (task.TurnTokens == null && latest != null && latest.Key == task.Key && latest.TurnTokens != null)
+                    task.TurnTokens = latest.TurnTokens.Clone();
+                return task;
+            }).ToList();
             next.StatisticsLoading = historyQueue.Count > 0;
             next.StatisticsPartial = next.StatisticsLoading || discoveryLimited || historyLimited || historyIssue
                 || historyFiles.Values.Any(c => c.HasPendingLine)
@@ -1302,6 +1416,10 @@ namespace CodexRateMonitorNative
 
             public bool IsCurrent(FileInfo info)
             { return initialized && Position + deferredLineBytes == info.Length && lastWriteUtc == info.LastWriteTimeUtc; }
+
+            public bool IsCaughtUpWith(FileCursor other)
+            { return initialized && other.initialized && Position + deferredLineBytes == other.Position + other.deferredLineBytes
+                && lastWriteUtc == other.lastWriteUtc; }
 
             public int Read(FileInfo info, DateTimeOffset now, int budget, out bool wasReset)
             {

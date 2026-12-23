@@ -102,6 +102,7 @@ namespace CodexRateMonitorNative
             AddColor(values, "--backdrop-tint", s => s.Style.BackdropTint, (s, v) => s.Style.BackdropTint = v);
             AddNumber(values, "--font-size", s => s.Style.FontSize, (s, v) => s.Style.FontSize = v, 10, 22, true);
             AddNumber(values, "--reset-font-size", s => s.Style.ResetFontSize, (s, v) => s.Style.ResetFontSize = v, 9, 18, true);
+            AddNumber(values, "--task-font-size", s => s.Style.TaskFontSize, (s, v) => s.Style.TaskFontSize = v, 12, 22, true);
             values.Add(new Variable
             {
                 Name = "--font-family",

@@ -268,19 +268,19 @@ internal static class TaskActivityRegression
                 TaskActivitySnapshot done = monitor.ScanNow(Now.AddSeconds(8));
                 Check(done.Changes.Count == 2 && done.Changes.Select(c => c.Task.Key).Distinct().Count() == 2,
                     "Two explicit completions between scans must each notify once");
-                Check(done.Current == null && done.Recent.Count == 2 && done.Recent[0].Title == "Second task"
-                    && done.Recent[0].TurnTokens.TotalTokens == 30 && done.Recent[1].TurnTokens.TotalTokens == 100,
-                    "Recent rows must preserve individual turn titles and tokens");
+                Check(done.Current == null && done.Recent.Count == 1 && done.Recent[0].Title == "Second task"
+                    && done.Recent[0].TurnTokens.TotalTokens == 30,
+                    "Recent must select the latest turn of each conversation without combining token totals");
                 Check(done.WeekTokens == 130 && done.MonthTokens == 130 && done.MaxTaskTokens == 100 && !done.StatisticsPartial,
                     "Statistics must count unique turns without adding session snapshots repeatedly");
                 Append(path, Event("task_started", 9, "turn_id", "three") + "\n" + Tokens(10, 130, 100, 0, 30, 0) + "\n");
                 TaskActivitySnapshot running = monitor.ScanNow(Now.AddSeconds(11));
                 Check(running.Current != null && running.Current.TurnId == "three" && running.Current.TurnTokens.TotalTokens == 0,
                     "A recorded zero-token turn must remain distinguishable from unknown tokens");
-                Check(running.Recent.Count == 2 && running.WeekTokens == 130 && running.Changes.Count == 0,
+                Check(running.Recent.Count == 0 && running.WeekTokens == 130 && running.Changes.Count == 0,
                     "An unchanged cumulative snapshot was added twice or startup was treated as completion");
                 TaskActivitySnapshot copy = monitor.GetSnapshot(); copy.Current.Title = "consumer edit"; copy.Recent.Clear();
-                Check(monitor.GetSnapshot().Current.Title != "consumer edit" && monitor.GetSnapshot().Recent.Count == 2,
+                Check(monitor.GetSnapshot().Current.Title != "consumer edit" && monitor.GetSnapshot().Recent.Count == 0,
                     "Current and recent rows must be isolated from snapshot consumers");
                 string delayed = Event("turn_completed", 12, "turn_id", "three");
                 Append(path, delayed.Substring(0, delayed.Length / 2));
@@ -297,6 +297,106 @@ internal static class TaskActivityRegression
                 TaskActivitySnapshot stale = monitor.ScanNow(Now.AddMinutes(6));
                 Check(stale.Current == null && stale.Recent.Any(t => t.TurnId == "four" && t.State == TaskActivityState.Stale)
                     && stale.Changes.Count == 0, "Silent old turns must leave Current without a fabricated completion");
+            }
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    private static void ConcurrentConversations()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "codex-monitor-concurrent-" + Guid.NewGuid().ToString("N"));
+        string sessions = Path.Combine(root, "sessions"); Directory.CreateDirectory(sessions);
+        try
+        {
+            for (int i = 0; i < 3; i++)
+                File.WriteAllText(Path.Combine(sessions, i + ".jsonl"), Record("session_meta", D("id", "parallel-" + i,
+                    "cwd", "C:\\work\\Project" + i), -10) + "\n"
+                    + Event("task_started", i, "turn_id", "turn") + "\n"
+                    + Event("user_message", i, "message", "Concurrent task " + i) + "\n"
+                    + Tokens(i + 1, 100 + i, 100 + i, 0, 0, 0) + "\n", Utf8);
+            string output = PaddedRecord("response_item", D("type", "function_call_output", "call_id", "long-output"),
+                "output", 200000, 3) + "\n";
+            for (int i = 0; i < 8; i++) Append(Path.Combine(sessions, "1.jsonl"), output);
+            using (var monitor = new TaskActivityMonitor(root, Now, TimeZoneInfo.Utc))
+            {
+                TaskActivitySnapshot running = monitor.ScanNow(Now.AddSeconds(4));
+                Check(running.Tasks.Count(t => t.State == TaskActivityState.Running) == 3 && running.Recent.Count == 0,
+                    "Parallel active conversations must all stay out of the recent-history section");
+                Check(running.Tasks.Single(t => t.Id == "parallel-1").Title == "Concurrent task 1",
+                    "A concurrent task whose start is outside the tail lost its recovered identity");
+                Append(Path.Combine(sessions, "0.jsonl"), Event("request_user_input", 5, "call_id", "question") + "\n");
+                TaskActivitySnapshot waiting = monitor.ScanNow(Now.AddSeconds(6));
+                Check(waiting.Current.Id == "parallel-0" && waiting.Tasks.Count(t => t.State == TaskActivityState.Running) == 2
+                    && waiting.Tasks.Count(t => t.State == TaskActivityState.WaitingForInput) == 1 && waiting.Recent.Count == 0,
+                    "Attention focus must preserve the other running conversations");
+                Append(Path.Combine(sessions, "2.jsonl"), Event("task_complete", 7, "turn_id", "turn") + "\n");
+                TaskActivitySnapshot completed = monitor.ScanNow(Now.AddSeconds(8));
+                Check(completed.Current.Id == "parallel-0" && completed.Recent.Count == 1 && completed.Recent[0].Id == "parallel-2",
+                    "Only the completed parallel conversation should move into recent history");
+            }
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    private static void RecentConversationsAndSubagents()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "codex-monitor-conversations-" + Guid.NewGuid().ToString("N"));
+        string sessions = Path.Combine(root, "sessions"); Directory.CreateDirectory(sessions);
+        string parent = Path.Combine(sessions, "parent.jsonl");
+        string child = Path.Combine(sessions, "child.jsonl");
+        string index = Path.Combine(root, "session_index.jsonl");
+        File.WriteAllText(parent, Record("session_meta", D("id", "parent", "cwd", "C:\\work\\Water"), -20) + "\n"
+            + Event("task_started", 0, "turn_id", "one") + "\n"
+            + Event("user_message", 1, "message", "[$nature-reviewer](skills/reviewer) Review this document") + "\n"
+            + Tokens(2, 100, 100, 0, 0, 0) + "\n" + Event("task_complete", 3, "turn_id", "one") + "\n"
+            + Event("task_started", 4, "turn_id", "two") + "\n", Utf8);
+        File.WriteAllText(child, Record("session_meta", D("id", "child", "cwd", "C:\\work\\Water", "source",
+            D("subagent", D("thread_spawn", D("parent_thread_id", "parent", "depth", 1)))), 5) + "\n"
+            + Event("task_started", 6, "turn_id", "review") + "\n" + Tokens(7, 40, 40, 0, 0, 0) + "\n", Utf8);
+        WriteKnownTurn(Path.Combine(sessions, "other.jsonl"), "other", "Other conversation", "C:\\work\\Models", -5, 30);
+        File.WriteAllText(index, Json.Serialize(D("id", "parent", "thread_name", "Saved conversation name")) + "\n", Utf8);
+        try
+        {
+            using (var monitor = new TaskActivityMonitor(root, Now, TimeZoneInfo.Utc))
+            {
+                TaskActivitySnapshot first = monitor.ScanNow(Now.AddSeconds(8));
+                Check(first.Current != null && first.Current.Id == "parent" && first.Current.Title == "Saved conversation name",
+                    "A skill's unnamed subagent displaced the main conversation or its saved title");
+                Check(first.Tasks.All(t => t.Id != "child") && first.Recent.Count == 1 && first.Recent[0].Id == "other"
+                    && first.Recent[0].ProjectName == "Models", "Internal agents or old turns crowded out another project's conversation");
+                Append(child, Event("task_complete", 9, "turn_id", "review") + "\n");
+                TaskActivitySnapshot childDone = monitor.ScanNow(Now.AddSeconds(10));
+                Check(childDone.Current.Id == "parent" && childDone.Current.State == TaskActivityState.Running
+                    && childDone.Changes.Count == 0, "A child completion was reported as a user task completion");
+                Append(parent, Tokens(11, 160, 160, 0, 0, 0) + "\n" + Event("task_complete", 12, "turn_id", "two") + "\n");
+                TaskActivitySnapshot done = monitor.ScanNow(Now.AddSeconds(13));
+                Check(done.Current == null && done.Recent.Count == 2 && done.Recent[0].Id == "parent"
+                    && done.Recent[0].Title == "Saved conversation name" && done.Recent[0].TurnTokens.TotalTokens == 60
+                    && done.Recent[0].ProjectName == "Water", "Recent must contain one latest turn per main conversation with its own project");
+                Check(done.WeekTokens == 230 && done.MaxTaskTokens == 100 && done.Changes.Count == 1,
+                    "Filtering display rows changed per-turn accounting or suppressed the main completion");
+                Append(index, "not json\n" + Json.Serialize(D("id", "parent", "thread_name", "Renamed conversation")) + "\n");
+                TaskActivitySnapshot renamed = monitor.ScanNow(Now.AddSeconds(14));
+                Check(renamed.Recent[0].Title == "Renamed conversation" && renamed.WeekTokens == 230,
+                    "A saved rename was not refreshed, or metadata altered accounting");
+                string rename = Json.Serialize(D("id", "parent", "thread_name", "Completed rename"));
+                Append(index, rename.Substring(0, rename.Length / 2));
+                Check(monitor.ScanNow(Now.AddSeconds(15)).Recent[0].Title == "Renamed conversation",
+                    "A partial index append replaced the last complete conversation name");
+                Append(index, rename.Substring(rename.Length / 2) + "\n");
+                Check(monitor.ScanNow(Now.AddSeconds(16)).Recent[0].Title == "Completed rename",
+                    "Completing a partial index record did not refresh the name");
+                File.WriteAllText(index, new String('x', 4 * 1024 * 1024) + "\n"
+                    + Json.Serialize(D("id", "other", "thread_name", "Older renamed conversation", "updated_at", Now.AddDays(1).ToString("O"))) + "\n"
+                    + Json.Serialize(D("id", "parent", "thread_name", "主对话名称")) + "\n", Utf8);
+                TaskActivitySnapshot bounded = monitor.ScanNow(Now.AddSeconds(17));
+                Check(bounded.Recent[0].Title == "主对话名称" && bounded.Recent[0].ProjectName == "Water"
+                    && bounded.Recent[1].Title == "Older renamed conversation",
+                    "A bounded UTF-8 index read lost recent titles or used rename time to reorder conversations");
+                File.Delete(index);
+                TaskActivitySnapshot fallback = monitor.ScanNow(Now.AddSeconds(18));
+                Check(fallback.Recent[0].Title.Contains("nature-reviewer") && fallback.Recent[0].TurnTokens.TotalTokens == 60,
+                    "An unnamed follow-up must fall back to its own conversation prompt when no index is available");
             }
         }
         finally { Directory.Delete(root, true); }
@@ -625,11 +725,10 @@ internal static class TaskActivityRegression
             using (var monitor = new TaskActivityMonitor(root, Now, TimeZoneInfo.Utc))
             {
                 TaskActivitySnapshot result = monitor.ScanNow(Now);
-                Check(result.Current == null && result.Recent.Count == 3 && result.Recent.All(t => t.Id == "real-session"),
+                Check(result.Current == null && result.Recent.Count == 1 && result.Recent.All(t => t.Id == "real-session"),
                     "Large metadata must not give historical copies a filename-based second session identity");
-                Check(result.Recent.Select(t => t.Key).Distinct().Count() == 3
-                    && result.Recent[0].TurnTokens.TotalTokens == 376243 && result.Recent[1].TurnTokens.TotalTokens == 431870,
-                    "Real turns must remain distinct while live/history copies merge by session and turn identity");
+                Check(result.Recent[0].TurnId == "real-turn-2" && result.Recent[0].TurnTokens.TotalTokens == 376243,
+                    "Live/history copies must produce one conversation with the newest turn's tokens");
                 Check(result.Recent[0].Title.StartsWith("检查当前任务标题。", StringComparison.Ordinal)
                     && result.Recent[0].Title.Length <= 120,
                     "A large VS Code user prompt must retain only its short actual request title");
@@ -641,12 +740,12 @@ internal static class TaskActivityRegression
                     "Reading valid large metadata must not duplicate accounting or mark coverage incomplete");
                 File.WriteAllText(Path.Combine(sessions, "same-real-session-copy.jsonl"), body, Utf8);
                 result = monitor.ScanNow(Now.AddSeconds(31));
-                Check(result.Recent.Count == 3 && result.WeekTokens == 892082,
+                Check(result.Recent.Count == 1 && result.WeekTokens == 892082,
                     "Two files containing the same real session/turn IDs must count each turn once");
                 WriteKnownTurn(Path.Combine(sessions, "different-session.jsonl"), "genuinely-different-session",
                     "Recorded task 1", project, 1, 431870);
                 result = monitor.ScanNow(Now.AddSeconds(62));
-                Check(result.Recent.Count == 4 && result.Recent.Count(t => t.Title == "Recorded task 1") == 2
+                Check(result.Recent.Count == 2 && result.Recent.Select(t => t.Id).Distinct().Count() == 2
                     && result.WeekTokens == 1323952,
                     "Equal project, title and token totals must never merge genuinely different sessions");
             }
@@ -678,7 +777,7 @@ internal static class TaskActivityRegression
                     + Event("user_message", 7, "message", "Same prompt") + "\n" + Tokens(8, 863740, 863740, 0, 0, 0) + "\n"
                     + Event("task_complete", 9, "turn_id", "next-turn") + "\n");
                 result = monitor.ScanNow(Now.AddSeconds(10));
-                Check(result.Recent.Count == 2 && result.Recent.All(t => t.TurnTokens.TotalTokens == 431870)
+                Check(result.Recent.Count == 1 && result.Recent[0].TurnId == "next-turn" && result.Recent[0].TurnTokens.TotalTokens == 431870
                     && result.WeekTokens == 863740,
                     "A normal next turn with equal prompt/tokens must not be treated as identity promotion");
                 Append(path, Event("task_started", 11) + "\n" + Tokens(12, 863840, 863840, 0, 0, 0) + "\n");
@@ -686,7 +785,7 @@ internal static class TaskActivityRegression
                 Append(path, Event("task_started", 11, "turn_id", "same-start-new-id") + "\n"
                     + Event("task_complete", 14, "turn_id", "same-start-new-id") + "\n");
                 result = monitor.ScanNow(Now.AddSeconds(15));
-                Check(result.Recent.Count == 3 && result.Recent[0].TurnTokens.TotalTokens == 100
+                Check(result.Recent.Count == 1 && result.Recent[0].TurnTokens.TotalTokens == 100
                     && result.WeekTokens == 863840 && result.Recent.All(t => t.TurnId.Length > 0),
                     "An exact replayed start may supply its ID without resetting accounting or keeping the old alias");
             }
@@ -713,6 +812,8 @@ internal static class TaskActivityRegression
         string[] prompts = {
             "# Files mentioned by the user:\nC:\\example.txt\n\n# My request for Codex:\nFix the current task",
             "# Context from my IDE setup:\n## Active file: example.cs\n## My request for Codex:\nFix the current task",
+            "# Files mentioned by the user:\nC:\\example.txt\n\n## My request:\nFix the current task",
+            "## My request:\nFix the current task",
             "## My request for Codex:\nFix the current task",
             "<environment_context>secret folder context</environment_context>\n<user_request>Fix the current task</user_request>",
             "<environment_context>secret folder context</environment_context>\n<user_query>Fix the current task</user_query>",
@@ -742,6 +843,11 @@ internal static class TaskActivityRegression
             D("type", "input_text", "text", "Explain <user_query> as a literal example") }), 1));
         Check(parts.Activity.Title == "Explain <user_query> as a literal example",
             "Separate user content parts and literal inline tag names must not be mistaken for wrapper context");
+        var desktop = new TaskLogParser("desktop", true);
+        Feed(desktop, Event("task_started", 0, "turn_id", "desktop"));
+        Feed(desktop, Event("item_completed", 1, "item", D("type", "UserMessage", "content", new[] {
+            D("type", "text", "text", "# Files mentioned by the user:\nC:\\example.txt\n\n## My request:\nDesktop prompt") })));
+        Check(desktop.Activity.Title == "Desktop prompt", "Desktop UserMessage records lost the submitted request title");
         var submitted = new TaskLogParser("submitted", true);
         Feed(submitted, Event("user_message", -1, "message", "Original submitted task"));
         Feed(submitted, Event("task_started", 0, "turn_id", "submitted"));
@@ -854,6 +960,7 @@ internal static class TaskActivityRegression
     {
         try
         {
+            RecentConversationsAndSubagents(); ConcurrentConversations();
             ParserAndAccounting(); WaitingAndPlans(); FileTailingAndNotifications();
             TurnsAndCompletedAliases(); DrawerAndLiveCompletionBatch(); HistoricalCoverageAndCalendar();
             MaximumConversationMetadata(); BoundedHistoryAndUnknowns(); PendingAttentionLifecycle(); AttentionSelectionAndAging();
